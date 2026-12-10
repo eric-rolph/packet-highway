@@ -146,11 +146,15 @@ class LiveSession:
             pkts = list(self._pcap_ring)
         if not pkts:
             return b""
-        from scapy.utils import wrpcap
+        from scapy.utils import PcapWriter
 
         buf = io.BytesIO()
-        wrpcap(buf, pkts)
-        return buf.getvalue()
+        writer = PcapWriter(buf, sync=True)
+        try:
+            writer.write(pkts)
+            return buf.getvalue()
+        finally:
+            writer.close()
 
     # ---------------------------------------------------------------- demo
     async def _pump_demo(self) -> None:

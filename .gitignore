@@ -5,3 +5,4 @@ __pycache__/
 *.pcapng
 .claude/
 .DS_Store
+.pytest_cache/
