@@ -195,11 +195,12 @@ export function isBroadcast(p) {
 }
 
 // Rows for the auto-generated legend (color always = PROTO_COLORS).
+const FAIL_RED_CSS = '#' + FAIL_RED.toString(16).padStart(6, '0');
 export const LEGEND = [
   { proto: 'DNS',   text: 'DNS — motorcycles (fast lane)' },
   { proto: 'HTTPS', text: 'HTTPS/QUIC — vans/trucks · length = bytes' },
   { proto: 'HTTP',  text: 'HTTP (cleartext) — vans/trucks' },
-  { proto: 'ICMP',  text: 'ICMP — police cars (errors ride red)' },
+  { proto: 'ICMP',  text: `ICMP — police cars (errors ride ${CB ? 'vermillion' : 'red'})` },
   { proto: 'SSH',   text: 'SSH — sedans (MGMT lane)' },
   { proto: 'RDP',   text: 'RDP — sedans (MGMT lane)' },
   { proto: 'SMB',   text: 'SMB/FTP — cargo vans (FILE lane)' },
@@ -208,5 +209,5 @@ export const LEGEND = [
   { proto: 'UDP',   text: 'Other UDP — drones (airborne)' },
   { proto: 'TCP',   text: 'Other TCP — sedans' },
   { proto: 'ARP',   text: 'ARP/L2 — maintenance carts' },
-  { css: '#ef4444', text: 'Red bodies = failures (NXDOMAIN/SERVFAIL bikes, ICMP errors)' },
+  { css: FAIL_RED_CSS, text: `${CB ? 'Vermillion' : 'Red'} bodies = failures (NXDOMAIN/SERVFAIL bikes, ICMP errors)` },
 ];

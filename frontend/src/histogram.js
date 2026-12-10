@@ -3,11 +3,12 @@
 // The scrubber histogram is stacked by LANE (same colors as the road) and
 // carries failure tick marks — red for RSTs, amber for DNS failures — so
 // "scrub to the anomaly" works at a glance.
-import { LANES, LANE_REPR, laneFor } from './config.js';
+import { FAIL_RED, LANES, LANE_REPR, laneFor } from './config.js';
 
 const LANE_KEYS = LANES.map((l) => l.key);
 const LANE_IDX = Object.fromEntries(LANE_KEYS.map((k, i) => [k, i]));
 const LANE_CSS = LANE_KEYS.map((k) => '#' + LANE_REPR[k].toString(16).padStart(6, '0'));
+const FAIL_TICK_CSS = '#' + FAIL_RED.toString(16).padStart(6, '0');
 
 function prepCanvas(canvas) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -62,7 +63,7 @@ export function drawHistogram(canvas, H, playheadFrac) {
       y -= seg;
     }
     g.globalAlpha = 1;
-    if (tickRst[i]) { g.fillStyle = '#ef4444'; g.fillRect(i * bw + 0.5, 0, Math.max(bw - 1, 1.5), 3); }
+    if (tickRst[i]) { g.fillStyle = FAIL_TICK_CSS; g.fillRect(i * bw + 0.5, 0, Math.max(bw - 1, 1.5), 3); }
     if (tickDns[i]) { g.fillStyle = '#fbbf24'; g.fillRect(i * bw + 0.5, 4, Math.max(bw - 1, 1.5), 3); }
   }
   // dim the un-played region instead of redrawing two color states

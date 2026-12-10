@@ -54,14 +54,19 @@ export class UI {
       'tcph-est', 'tcph-pending', 'tcph-half', 'tcph-refused', 'tcph-rst',
       'tcph-retries', 'tcph-retrans', 'tcph-rtt', 'tcph-bar',
       'dnsh-ok', 'dnsh-nx', 'dnsh-sf', 'dnsh-to', 'dnsh-rtt',
-      'status-pill', 'btn-theme', 'btn-shot', 'frozen-pill', 'tcph-open',
-      'detail-panel', 'detail-body', 'detail-close', 'playback-bar', 'btn-play',
-      'sel-speed', 'time-cur', 'time-total', 'time-abs', 'scrub', 'hist-canvas',
-      'toasts',
+      'status-pill', 'btn-sidebar', 'btn-theme', 'btn-shot', 'frozen-pill', 'tcph-open',
+      'stats-panel', 'detail-panel', 'detail-title', 'detail-body', 'detail-close',
+      'playback-bar', 'btn-play', 'sel-speed', 'time-cur', 'time-total', 'time-abs',
+      'scrub', 'scrub-wrap', 'scrub-tip', 'hist-canvas', 'toasts',
+      'hint-space', 'hint-seek',
     ]) this.el[id] = document.getElementById(id);
 
     this.scrubbing = false;
     this.histBuckets = null;
+    this._histDirty = false;
+    this._lastPlaying = null;
+    this._playbackDuration = 0;
+    this._sidebarOpen = true;
     this.buildLegend();
 
     this.el['tab-live'].onclick = () => this.cb.onModeSwitch('live');
@@ -74,18 +79,41 @@ export class UI {
       e.target.value = '';
     };
     this.el['btn-play'].onclick = () => this.cb.onPlayToggle();
+    this.el['frozen-pill'].onclick = () => this.cb.onPlayToggle();
     this.el['sel-speed'].onchange = (e) => this.cb.onSpeedChange(parseFloat(e.target.value));
     this.el['detail-close'].onclick = () => this.cb.onDetailClose();
+    this.el['btn-sidebar'].onclick = () => this.toggleSidebar();
+
+    // interactive camera preset pills
+    this.camBtns = Array.from(document.querySelectorAll('.cam-btn[data-cam]'));
+    for (const btn of this.camBtns) {
+      btn.addEventListener('click', () => this.cb.onCameraPreset(Number(btn.dataset.cam)));
+    }
 
     const scrub = this.el['scrub'];
+    const scrubTip = this.el['scrub-tip'];
     scrub.addEventListener('pointerdown', () => { this.scrubbing = true; });
     scrub.addEventListener('pointerup', () => { this.scrubbing = false; });
     scrub.addEventListener('pointercancel', () => { this.scrubbing = false; });
     scrub.addEventListener('input', () => this.cb.onScrub(scrub.value / 1000));
+    scrub.addEventListener('pointermove', (e) => {
+      if (!this._playbackDuration) return;
+      const rect = scrub.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const frac = Math.min(Math.max((e.clientX - rect.left) / rect.width, 0), 1);
+      scrubTip.textContent = fmtDur(frac * this._playbackDuration);
+      scrubTip.style.left = `${(frac * 100).toFixed(2)}%`;
+      scrubTip.classList.remove('hidden');
+    });
+    scrub.addEventListener('pointerleave', () => scrubTip.classList.add('hidden'));
+
+    window.addEventListener('resize', () => { this._histDirty = true; });
 
     document.addEventListener('keydown', (e) => {
       if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
       if (e.code === 'Space') { e.preventDefault(); this.cb.onPlayToggle(); }
+      else if (e.code === 'Escape') { this.cb.onClearSelection?.(); }
+      else if (e.code === 'KeyH') { this.toggleSidebar(); }
       else if (e.code === 'ArrowRight') this.cb.onSeekRelative(5);
       else if (e.code === 'ArrowLeft') this.cb.onSeekRelative(-5);
       else if (e.code === 'Digit1') this.cb.onCameraPreset(1);
@@ -99,8 +127,10 @@ export class UI {
     // colorblind-safe palette toggle
     const themeBtn = this.el['btn-theme'];
     if (THEME === 'colorblind') {
-      themeBtn.classList.add('bg-cyan-500/20', 'text-cyan-300', 'border-cyan-500/50');
-      themeBtn.title = 'colorblind-safe palette ON — click for the night palette';
+      themeBtn.classList.remove('border-slate-700', 'text-slate-400', 'hover:text-slate-200');
+      themeBtn.classList.add('bg-cyan-500/20', 'text-cyan-300', 'border-cyan-500/50', 'hover:bg-cyan-500/30');
+      themeBtn.setAttribute('aria-pressed', 'true');
+      themeBtn.title = 'Colorblind-safe palette ON — click for the night palette';
     }
     themeBtn.addEventListener('click', () => this.cb.onThemeToggle());
 
@@ -130,6 +160,27 @@ export class UI {
     });
   }
 
+  /** Toggle visibility of the left stats sidebar. */
+  toggleSidebar(force) {
+    this._sidebarOpen = typeof force === 'boolean' ? force : !this._sidebarOpen;
+    this.el['stats-panel'].classList.toggle('hidden', !this._sidebarOpen);
+    const b = this.el['btn-sidebar'];
+    b.setAttribute('aria-pressed', String(this._sidebarOpen));
+    b.className = this._sidebarOpen
+      ? 'px-2 py-1 rounded-md text-[10px] font-bold border border-cyan-500/50 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 transition-colors cursor-pointer'
+      : 'px-2 py-1 rounded-md text-[10px] font-bold border border-slate-700 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer';
+  }
+
+  /** Highlight active camera preset button in bottom control bar. */
+  setCameraMode(preset) {
+    for (const btn of this.camBtns) {
+      const active = Number(btn.dataset.cam) === preset;
+      btn.className = active
+        ? 'cam-btn px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition-colors cursor-pointer'
+        : 'cam-btn px-1.5 py-0.5 rounded text-[10px] font-semibold text-slate-300 border border-transparent hover:bg-slate-800/80 transition-colors cursor-pointer';
+    }
+  }
+
   /** Freeze-frame indicator for live mode. */
   setFrozen(frozen) {
     this.el['frozen-pill'].classList.toggle('hidden', !frozen);
@@ -138,7 +189,7 @@ export class UI {
   /** Glanceable verdict: 'ok' | 'degraded' | 'problem' + reason list. */
   setStatus(verdict, reasons) {
     const pill = this.el['status-pill'];
-    const base = 'w-full mb-1 px-3 py-2 rounded-lg text-xs font-bold tracking-wide text-left border transition-colors cursor-pointer ';
+    const base = 'w-full px-3 py-1.5 rounded-lg text-xs font-bold tracking-wide text-left border transition-colors cursor-pointer ';
     if (verdict === 'ok') {
       pill.className = base + 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
       pill.textContent = '● NETWORK OK';
@@ -153,17 +204,18 @@ export class UI {
   }
 
   /** Drill-down list in the detail panel (health rows, status pill). */
-  showHealthList(title, entries, hint) {
+  showHealthList(title, entries, hint, { heading = 'HEALTH EVIDENCE', emptyHtml } = {}) {
     const rows = entries.length
       ? entries.slice(0, 14).map((e) => `
         <div class="flex justify-between gap-3 py-1.5 border-b border-slate-800/80">
-          <span class="num font-mono text-slate-200 break-all">${esc(e.target)}</span>
+          <span class="num font-mono text-slate-200 break-words min-w-0">${esc(e.target)}</span>
           <span class="text-slate-400 shrink-0 text-right">×${e.count}${e.extra ? `<div class="text-[10px] text-slate-500">${esc(e.extra)}</div>` : ''}</span>
         </div>`).join('')
-      : '<div class="text-slate-500 py-2">nothing recorded in this session yet</div>';
+      : (emptyHtml ?? '<div class="text-slate-500 py-2">Nothing recorded in this session yet.</div>');
+    this.el['detail-title'].textContent = heading;
     this.el['detail-body'].innerHTML = `
       <div class="badge bg-slate-200/10 text-slate-100 mb-2">${esc(title)}</div>
-      ${hint ? `<p class="text-slate-400 mb-2">${esc(hint)}</p>` : ''}
+      ${hint ? `<p class="text-slate-400 mb-2 leading-relaxed">${esc(hint)}</p>` : ''}
       ${rows}`;
     this.el['detail-panel'].classList.remove('hidden');
   }
@@ -188,16 +240,18 @@ export class UI {
 
   setMode(mode) {
     const live = mode === 'live';
-    this.el['tab-live'].className = `px-4 py-1.5 ${live ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'}`;
-    this.el['tab-pcap'].className = `px-4 py-1.5 ${!live ? 'bg-fuchsia-500/20 text-fuchsia-300' : 'text-slate-400 hover:text-slate-200'}`;
+    this.el['tab-live'].className = `px-3.5 py-1.5 cursor-pointer ${live ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'}`;
+    this.el['tab-pcap'].className = `px-3.5 py-1.5 cursor-pointer ${!live ? 'bg-fuchsia-500/20 text-fuchsia-300' : 'text-slate-400 hover:text-slate-200'}`;
     this.el['live-controls'].classList.toggle('hidden', !live);
     this.el['pcap-controls'].classList.toggle('hidden', live);
+    this.el['hint-space'].textContent = live ? 'freeze' : 'play/pause';
+    this.el['hint-seek'].classList.toggle('hidden', live);
   }
 
   setCaptureState(running) {
     const b = this.el['btn-capture'];
     b.textContent = running ? '■ STOP' : '▶ START';
-    b.className = `px-4 py-1.5 rounded-md font-bold transition-colors ${
+    b.className = `shrink-0 px-3.5 py-1.5 rounded-md font-bold transition-colors whitespace-nowrap cursor-pointer ${
       running ? 'bg-red-500/90 hover:bg-red-400 text-red-950'
               : 'bg-emerald-500/90 hover:bg-emerald-400 text-emerald-950'}`;
   }
@@ -217,18 +271,28 @@ export class UI {
   setPlaybackVisible(visible) {
     this.el['playback-bar'].classList.toggle('hidden', !visible);
     this.el['playback-bar'].classList.toggle('flex', visible);
+    if (visible) this._histDirty = true;
   }
 
-  setPcapMeta(text) { this.el['pcap-meta'].textContent = text; }
-  setHistogram(buckets) { this.histBuckets = buckets; }
+  setPcapMeta(text) {
+    this.el['pcap-meta'].textContent = text;
+    this.el['pcap-meta'].title = text;
+  }
+  setHistogram(buckets) {
+    this.histBuckets = buckets;
+    this._histDirty = true;
+  }
 
   updatePlayback(pb) {
     if (!pb.loaded) return;
-    // called every frame — skip everything when nothing changed (paused),
-    // and cache the Intl-formatted date per second (toLocale* is costly)
-    if (this._lastT === pb.t && !this.scrubbing) return;
+    this._playbackDuration = pb.meta.duration || 0;
+    // called every frame — skip work only when time, play state, and layout are unchanged
+    if (this._lastT === pb.t && this._lastPlaying === pb.playing && !this.scrubbing && !this._histDirty) return;
     this._lastT = pb.t;
+    this._lastPlaying = pb.playing;
+    this._histDirty = false;
     this.el['btn-play'].textContent = pb.playing ? '❚❚' : '▶';
+    this.el['btn-play'].setAttribute('aria-label', pb.playing ? 'Pause capture' : 'Play capture');
     this.el['time-cur'].textContent = fmtDur(pb.t - pb.meta.start);
     this.el['time-total'].textContent = fmtDur(pb.meta.duration);
     const sec = Math.floor(pb.t);
@@ -311,10 +375,18 @@ export class UI {
 
   showDetail(meta) {
     if (!meta) { this.el['detail-panel'].classList.add('hidden'); return; }
-    let html;
-    if (meta.flowEvent) html = this.flowDetail(meta);
-    else if (meta.aggregate) html = this.convoyDetail(meta);
-    else html = this.packetDetail(meta);
+    let html, heading;
+    if (meta.flowEvent) {
+      heading = meta.dns ? 'DNS FAILURE' : 'CONNECTION FAILURE';
+      html = this.flowDetail(meta);
+    } else if (meta.aggregate) {
+      heading = 'CONVOY DETAIL';
+      html = this.convoyDetail(meta);
+    } else {
+      heading = 'PACKET DETAIL';
+      html = this.packetDetail(meta);
+    }
+    this.el['detail-title'].textContent = heading;
     this.el['detail-body'].innerHTML = html;
     this.el['detail-panel'].classList.remove('hidden');
   }
@@ -323,7 +395,7 @@ export class UI {
     return `
       <div class="flex justify-between gap-3 py-1.5 border-b border-slate-800/80">
         <span class="text-slate-500 shrink-0">${k}</span>
-        <span class="num font-mono text-slate-200 text-right break-all">${v}</span>
+        <span class="num font-mono text-slate-200 text-right break-words min-w-0">${v}</span>
       </div>`;
   }
 
@@ -448,14 +520,27 @@ export class UI {
       error: 'border-red-500/60 text-red-200',
       success: 'border-emerald-500/60 text-emerald-200',
     };
+    const host = this.el['toasts'];
+    while (host.children.length >= 2) host.firstElementChild.remove();
     const div = document.createElement('div');
-    div.className = `panel pointer-events-auto px-4 py-3 text-xs border-l-4 ${colors[kind]} shadow-xl`;
-    div.textContent = message;
-    this.el['toasts'].appendChild(div);
-    setTimeout(() => {
-      div.style.transition = 'opacity .4s';
+    div.className = `panel pointer-events-auto px-3.5 py-2 text-xs border-l-4 ${colors[kind]} shadow-xl flex items-start gap-2.5 max-w-md`;
+    const span = document.createElement('span');
+    span.className = 'leading-snug';
+    span.textContent = message;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'text-slate-400 hover:text-slate-100 leading-none text-sm shrink-0 cursor-pointer';
+    close.setAttribute('aria-label', 'Dismiss notification');
+    close.textContent = '×';
+    const dismiss = () => {
+      if (!div.isConnected) return;
+      div.style.transition = 'opacity .3s';
       div.style.opacity = '0';
-      setTimeout(() => div.remove(), 400);
-    }, kind === 'error' ? 9000 : 5000);
+      setTimeout(() => div.remove(), 300);
+    };
+    close.onclick = dismiss;
+    div.append(span, close);
+    host.appendChild(div);
+    setTimeout(dismiss, kind === 'error' ? 8500 : 4500);
   }
 }

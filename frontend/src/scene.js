@@ -16,10 +16,10 @@ import { HALF_LEN } from './config.js';
 const PRESETS = {
   1: { pos: [118, 88, 205], target: [0, 0, 30] },
   2: { pos: [0, 540, 31], target: [0, 0, 30] },
-  3: { pos: [-30, 15, HALF_LEN + 55], target: [0, 5, 0] },
+  3: { pos: [42, 24, 165], target: [0, 12, HALF_LEN + 6] },
 };
 
-export function createScene(canvas) {
+export function createScene(canvas, { onCameraMode } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -93,13 +93,17 @@ export function createScene(canvas) {
   let tween = null;
   let chase = null; // () => vehicle rec | null
   let orbit = null; // {a, r, h} slow cinematic orbit
-  controls.addEventListener('start', () => { tween = null; chase = null; orbit = null; });
+  controls.addEventListener('start', () => {
+    tween = null; chase = null; orbit = null;
+    onCameraMode?.(null);
+  });
 
   function setPreset(n) {
     const p = PRESETS[n];
     if (!p) return;
     chase = null;
     orbit = null;
+    onCameraMode?.(n);
     tween = {
       t0: performance.now(),
       fromPos: camera.position.clone(), toPos: new THREE.Vector3(...p.pos),
@@ -112,6 +116,7 @@ export function createScene(canvas) {
     tween = null;
     orbit = null;
     chase = getter;
+    onCameraMode?.(4);
   }
 
   /** Slow cinematic orbit (b-roll). Enters from the current camera pose. */
@@ -125,6 +130,7 @@ export function createScene(canvas) {
       r: Math.min(Math.max(Math.hypot(dx, dz), 200), 430),
       h: Math.min(Math.max(camera.position.y, 70), 240),
     };
+    onCameraMode?.(5);
   }
 
   const _chasePos = new THREE.Vector3();

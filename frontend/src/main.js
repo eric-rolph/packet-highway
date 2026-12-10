@@ -16,7 +16,10 @@ import { computeBuckets } from './histogram.js';
 import { UI, fmtDur } from './ui.js';
 
 const canvas = document.getElementById('scene-canvas');
-const { renderer, scene, camera, composer, setPreset, setChase, setOrbit, update: updateCamera } = createScene(canvas);
+let ui;
+const { renderer, scene, camera, composer, setPreset, setChase, setOrbit, update: updateCamera } = createScene(canvas, {
+  onCameraMode: (preset) => ui?.setCameraMode(preset),
+});
 const laneX = buildHighway(scene);
 const traffic = new TrafficController(scene, laneX);
 const stats = new StatsEngine(60);
@@ -77,7 +80,7 @@ const live = new LiveSource({
   onClose: () => ui.setCaptureState(false),
 });
 
-const ui = new UI({
+ui = new UI({
   onModeSwitch(next) {
     if (next === mode) return;
     mode = next;
@@ -128,9 +131,17 @@ const ui = new UI({
   onScrub(frac) { if (playback.loaded) seekTo(frac); },
   onSeekRelative(sec) {
     if (mode !== 'pcap' || !playback.loaded) return;
-    seekTo((playback.t + sec - playback.meta.start) / playback.meta.duration);
+    const dur = playback.meta.duration || 1;
+    seekTo((playback.t + sec - playback.meta.start) / dur);
   },
-  onDetailClose() { picker.deselect(); },
+  onDetailClose() {
+    picker.deselect();
+    traffic.setHighlight(null);
+  },
+  onClearSelection() {
+    picker.deselect();
+    traffic.setHighlight(null);
+  },
   onCameraPreset(n) {
     if (n === 5) {
       setOrbit();
@@ -181,10 +192,17 @@ const ui = new UI({
     const entries = currentReasons.length
       ? currentReasons.map((r) => ({ target: r, count: 1, extra: '' }))
       : [];
-    ui.showHealthList('Network status', entries,
+    ui.showHealthList(
+      currentReasons.length ? 'Active network issues' : 'All checks nominal',
+      entries,
       currentReasons.length
         ? 'Active issues — click the health rows on the left for per-target evidence.'
-        : 'No active issues. Verdict turns amber/red on TCP failures, DNS failures, packet loss, broadcast storms, or server-side drops.');
+        : 'No active issues. Verdict turns amber/red on TCP failures, DNS failures, packet loss, broadcast storms, or server-side drops.',
+      {
+        heading: 'NETWORK STATUS',
+        emptyHtml: '<div class="text-emerald-400/90 text-xs py-1">● TCP, DNS, loss, broadcast & capture drop checks healthy</div>',
+      },
+    );
   },
 });
 

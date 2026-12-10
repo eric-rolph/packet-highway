@@ -29,7 +29,8 @@ export class Playback {
 
   seekFrac(frac) {
     if (!this.meta) return;
-    this.seek(this.meta.start + frac * this.meta.duration);
+    const clamped = Number.isFinite(frac) ? Math.min(Math.max(frac, 0), 1) : 0;
+    this.seek(this.meta.start + clamped * (this.meta.duration || 0));
   }
 
   seek(t) {
