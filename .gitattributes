@@ -7,3 +7,4 @@ mesh/**/* linguist-vendored linguist-detectable=false
 *.cpp linguist-vendored
 *.mm linguist-vendored
 *.kt linguist-vendored
+* text=auto eol=lf
