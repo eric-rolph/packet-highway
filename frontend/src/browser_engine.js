@@ -52,15 +52,17 @@ function classify(transport, sport, dport) {
   return 'OTHER';
 }
 
-function isPrivateIp(ip) {
+export function isPrivateIp(ip) {
   if (!ip) return false;
+  const lower = ip.toLowerCase();
   return (
-    ip.startsWith('10.') ||
-    ip.startsWith('192.168.') ||
-    ip.startsWith('127.') ||
-    ip === '::1' ||
-    ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:') ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+    lower.startsWith('10.') ||
+    lower.startsWith('192.168.') ||
+    lower.startsWith('127.') ||
+    lower === '::1' ||
+    lower === '0:0:0:0:0:0:0:1' ||
+    lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(lower)
   );
 }
 
@@ -103,7 +105,7 @@ function makePkt(overrides) {
   };
 }
 
-class SynthEmitter {
+export class SynthEmitter {
   constructor() {
     this.pid = 1;
     this.dnsId = 0x1000;
@@ -120,12 +122,17 @@ class SynthEmitter {
   emitBurst(now) {
     const out = [];
     // Flush scheduled follow-ups (SYN-ACK, ACK, DNS replies, payload bursts)
+    const due = [];
     const keep = [];
     for (const item of this.pending) {
-      if (item.at <= now) out.push({ ...item.pkt, id: this.pid++, ts: now });
+      if (item.at <= now) due.push(item);
       else keep.push(item);
     }
     this.pending = keep;
+    due.sort((a, b) => a.at - b.at);
+    for (const item of due) {
+      out.push({ ...item.pkt, id: this.pid++, ts: item.at });
+    }
 
     const r = Math.random();
     if (r < 0.42) {
@@ -328,10 +335,30 @@ function formatIPv4(u8, off) {
   return `${u8[off]}.${u8[off + 1]}.${u8[off + 2]}.${u8[off + 3]}`;
 }
 
-function formatIPv6(dv, off) {
+export function formatIPv6(dv, off) {
   const parts = [];
   for (let i = 0; i < 8; i++) parts.push(dv.getUint16(off + i * 2, false).toString(16));
-  return parts.join(':');
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i++) {
+    if (parts[i] === '0') {
+      if (curStart === -1) curStart = i;
+      curLen++;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  if (bestLen < 2) return parts.join(':');
+  const left = parts.slice(0, bestStart).join(':');
+  const right = parts.slice(bestStart + bestLen).join(':');
+  return `${left}::${right}`;
 }
 
 function extractSni(u8, off, end) {
@@ -518,20 +545,44 @@ export function parsePcapBuffer(buffer, filename = 'capture.pcap', limit = 50000
       if (btype === 0x0a0d0d0a) {
         const bom = dv.getUint32(off + 8, true);
         le = bom === 0x1a2b3c4d;
+        ifaces.length = 0;
       }
       const blen = dv.getUint32(off + 4, le);
       if (blen < 12 || off + blen > u8.length) break;
       if (btype === 0x00000001 && blen >= 20) {
-        ifaces.push(dv.getUint16(off + 8, le)); // linkType
+        const linkType = dv.getUint16(off + 8, le);
+        let tsResBig = 1_000_000n; // default: 10^-6 s (microseconds)
+        let optOff = off + 16;
+        const optEnd = off + blen - 4;
+        while (optOff + 4 <= optEnd) {
+          const optCode = dv.getUint16(optOff, le);
+          const optLen = dv.getUint16(optOff + 2, le);
+          optOff += 4;
+          if (optCode === 0) break;
+          if (optOff + optLen > optEnd) break;
+          if (optCode === 9 && optLen >= 1) {
+            const resol = u8[optOff];
+            const exp = resol & 0x7f;
+            if ((resol & 0x80) === 0) {
+              if (exp <= 18) tsResBig = 10n ** BigInt(exp);
+            } else {
+              if (exp <= 60) tsResBig = 1n << BigInt(exp);
+            }
+          }
+          optOff += (optLen + 3) & ~3;
+        }
+        ifaces.push({ linkType, tsResBig });
       } else if (btype === 0x00000006 && blen >= 32) {
         if (packets.length >= limit) { truncated = true; break; }
         const ifaceId = dv.getUint32(off + 8, le);
         const tsHi = dv.getUint32(off + 12, le);
         const tsLo = dv.getUint32(off + 16, le);
-        const ts = (tsHi * 4294967296 + tsLo) / 1e6;
+        const iface = ifaces[ifaceId] ?? { linkType: 1, tsResBig: 1_000_000n };
+        const rawTs = (BigInt(tsHi) << 32n) | BigInt(tsLo);
+        const ts = Number(rawTs / iface.tsResBig) + Number(rawTs % iface.tsResBig) / Number(iface.tsResBig);
         const capLen = dv.getUint32(off + 20, le);
         const origLen = dv.getUint32(off + 24, le);
-        const linkType = ifaces[ifaceId] ?? 1;
+        const linkType = iface.linkType;
         if (off + 28 + capLen <= off + blen) {
           const p = decodeFrame(u8, dv, off + 28, capLen, origLen, linkType, ts, packets.length);
           if (p) packets.push(p);
