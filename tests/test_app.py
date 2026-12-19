@@ -227,6 +227,101 @@ def test_live_session_reports_sniffer_start_failure(monkeypatch):
     assert "Npcap missing" in sent[0]["message"]
 
 
+def test_live_session_run_exits_cleanly_on_fatal_sniffer_error(monkeypatch):
+    import time
+
+    sent: list[dict] = []
+    closed = {"count": 0}
+
+    class HangingWS:
+        async def send_text(self, text: str) -> None:
+            sent.append(json.loads(text))
+
+        async def receive_text(self) -> str:
+            await asyncio.Future()  # simulates client waiting quietly with no inbound WS frames
+            return ""
+
+        async def close(self) -> None:
+            closed["count"] += 1
+
+    class FailingSniffer:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("Npcap missing")
+
+    monkeypatch.setattr(live_mod, "_LOCAL_IPS", {"127.0.0.1"})
+    monkeypatch.setattr(live_mod, "_LOCAL_IPS_TS", time.monotonic())
+    monkeypatch.setattr("scapy.sendrecv.AsyncSniffer", FailingSniffer)
+
+    async def run_with_timeout():
+        session = LiveSession(ws=HangingWS(), iface="eth0", bpf=None, demo=False)
+        await asyncio.wait_for(session.run(), timeout=1.0)
+
+    asyncio.run(run_with_timeout())
+    assert sent[0]["type"] == "hello"
+    assert sent[1]["type"] == "error"
+    assert "Capture failed to start" in sent[1]["message"]
+    assert closed["count"] == 1
+
+
+def test_live_session_set_filter_joins_old_sniffer_before_restarting(monkeypatch):
+    events: list[str] = []
+
+    class FakeThread:
+        def __init__(self):
+            self._alive = True
+
+        def is_alive(self) -> bool:
+            return self._alive
+
+        def join(self, timeout: float | None = None) -> None:
+            events.append("thread.join")
+            self._alive = False
+
+    class FakeSniffer:
+        def __init__(self):
+            self.thread = FakeThread()
+
+        def stop(self, join: bool = False) -> None:
+            events.append(f"sniffer.stop(join={join})")
+            if join:
+                self.thread._alive = False
+
+    class FakeWS:
+        async def send_text(self, text: str) -> None:
+            events.append(f"ws:{json.loads(text)['type']}")
+
+    async def run_test():
+        session = LiveSession(ws=FakeWS(), iface="eth0", bpf="udp", demo=False)
+        session.sniffer = FakeSniffer()
+
+        async def dummy_pump():
+            await asyncio.sleep(10)
+
+        async def fake_pump_sniffer(local_ips):
+            events.append("new_pump_started")
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(session, "_pump_sniffer", fake_pump_sniffer)
+        pump = asyncio.create_task(dummy_pump())
+        new_pump = await session._handle_client_control(
+            json.dumps({"type": "set_filter", "bpf": "tcp"}),
+            pump,
+            {"127.0.0.1"},
+        )
+        await asyncio.sleep(0)
+        new_pump.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await new_pump
+
+    asyncio.run(run_test())
+    stop_idx = events.index("sniffer.stop(join=True)")
+    start_idx = events.index("new_pump_started")
+    assert stop_idx < start_idx
+
+
 def test_live_session_export_pcap_and_set_filter_controls(sample_packets, monkeypatch):
     import base64
     from backend.packets import parse_pcap_bytes

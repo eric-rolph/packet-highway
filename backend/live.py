@@ -83,22 +83,41 @@ class LiveSession:
         pump = asyncio.create_task(
             self._pump_demo() if self.demo else self._pump_sniffer(local_ips)
         )
+        recv_task: asyncio.Task[str] | None = None
         try:
             while True:
-                raw_msg = await self.ws.receive_text()  # raises WebSocketDisconnect on close
+                if recv_task is None:
+                    recv_task = asyncio.create_task(self.ws.receive_text())
+                done, _ = await asyncio.wait(
+                    {recv_task, pump},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if pump in done:
+                    # Pump terminated (e.g. fatal sniffer start/thread error) — exit cleanly
+                    # instead of hanging forever on ws.receive_text().
+                    break
+                raw_msg = await recv_task  # raises WebSocketDisconnect on close
+                recv_task = None
                 pump = await self._handle_client_control(raw_msg, pump, local_ips)
         except WebSocketDisconnect:
             pass
         finally:
             self._stopped = True
-            pump.cancel()
+            if recv_task is not None and not recv_task.done():
+                recv_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, Exception):
+                    await recv_task
+            if not pump.done():
+                pump.cancel()
             try:
                 await pump
             except asyncio.CancelledError:
                 pass
             except Exception:
                 log.exception("pump task failed")
-            self._stop_sniffer()
+            await self._stop_sniffer_async()
+            with contextlib.suppress(Exception):
+                await self.ws.close()
 
     async def _handle_client_control(
         self, raw_msg: str, pump: asyncio.Task, local_ips: set[str]
@@ -120,7 +139,7 @@ class LiveSession:
             pump.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await pump
-            self._stop_sniffer()
+            await self._stop_sniffer_async()
             self._stopped = False
             while not self.queue.empty():
                 with contextlib.suppress(asyncio.QueueEmpty):
@@ -240,9 +259,27 @@ class LiveSession:
         with contextlib.suppress(Exception):
             await self._send_json({"type": "error", "message": message})
 
+    def _join_sniffer(self, sniffer) -> None:
+        with contextlib.suppress(Exception):
+            try:
+                sniffer.stop(join=True)
+            except TypeError:
+                sniffer.stop()
+        thread = getattr(sniffer, "thread", None)
+        if thread is not None and thread.is_alive():
+            with contextlib.suppress(Exception):
+                thread.join(timeout=2.0)
+
+    async def _stop_sniffer_async(self) -> None:
+        self._stopped = True
+        sniffer = self.sniffer
+        self.sniffer = None
+        if sniffer is not None:
+            await asyncio.to_thread(self._join_sniffer, sniffer)
+
     def _stop_sniffer(self) -> None:
         self._stopped = True
-        if self.sniffer is not None:
-            with contextlib.suppress(Exception):
-                self.sniffer.stop(join=False)
-            self.sniffer = None
+        sniffer = self.sniffer
+        self.sniffer = None
+        if sniffer is not None:
+            self._join_sniffer(sniffer)

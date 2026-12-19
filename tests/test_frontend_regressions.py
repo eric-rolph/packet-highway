@@ -158,3 +158,11 @@ def test_ui_and_histogram_runtime_regression_guards():
     # Gate camera preset sits in front of the LOCALHOST arch (not behind the city skyline)
     assert "HALF_LEN + 118" not in scene_js
     assert "HALF_LEN + 55" not in scene_js
+
+
+def test_node_browser_engine_and_sources_unit_suite():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    test_file = ROOT / "tests" / "browser_engine.test.mjs"
+    subprocess.run([node, "--test", str(test_file)], check=True)

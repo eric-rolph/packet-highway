@@ -94,22 +94,56 @@ export async function uploadPcap(file) {
   if (backendAvailable === false) {
     return parsePcapBuffer(await file.arrayBuffer(), file.name);
   }
+  let r;
   try {
     const form = new FormData();
     form.append('file', file);
-    const r = await fetch('./api/pcap', { method: 'POST', body: form });
-    const ct = r.headers.get('content-type') || '';
-    if (!ct.includes('application/json')) {
-      backendAvailable = false;
-      return parsePcapBuffer(await file.arrayBuffer(), file.name);
-    }
-    const body = await r.json();
-    if (!r.ok) throw new Error(body.error ?? `Upload failed (${r.status})`);
-    return body;
+    r = await fetch('./api/pcap', { method: 'POST', body: form });
   } catch {
     backendAvailable = false;
     return parsePcapBuffer(await file.arrayBuffer(), file.name);
   }
+
+  const ct = (r.headers.get('content-type') || '').toLowerCase();
+  if (r.status === 413) {
+    let message = 'File exceeds upload size limit.';
+    if (ct.includes('application/json')) {
+      try {
+        const body = await r.json();
+        if (body?.error) message = body.error;
+      } catch {}
+    }
+    backendAvailable = true;
+    throw new Error(message);
+  }
+
+  // Static hosts (e.g. GitHub Pages) return 404/405 or HTML instead of JSON.
+  if (r.status === 404 || r.status === 405 || !ct.includes('application/json')) {
+    backendAvailable = false;
+    return parsePcapBuffer(await file.arrayBuffer(), file.name);
+  }
+
+  if (r.status >= 500) {
+    return parsePcapBuffer(await file.arrayBuffer(), file.name);
+  }
+
+  let body;
+  try {
+    body = await r.json();
+  } catch {
+    if (r.ok) {
+      backendAvailable = false;
+      return parsePcapBuffer(await file.arrayBuffer(), file.name);
+    }
+    throw new Error(`Upload failed (${r.status})`);
+  }
+
+  if (!r.ok) {
+    backendAvailable = true;
+    throw new Error(body?.error ?? `Upload failed (${r.status})`);
+  }
+  backendAvailable = true;
+  return body;
 }
 
 export async function fetchSample() {
