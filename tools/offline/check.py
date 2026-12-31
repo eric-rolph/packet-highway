@@ -25,7 +25,17 @@ def example_capture():
 def check_scene(page):
     """Freeze the demo and click a real projected vehicle in the opening view."""
     page.wait_for_function("window.__ph && __ph.traffic.activeCount() > 20")
+    # A full fleet should be visible in the overview, with simplified
+    # geometry for the far end of the bridge.
+    page.wait_for_function("""() => {
+        const pools = Object.values(__ph.traffic.pools);
+        return pools.some(p => p.near.count) && pools.some(p => p.far.count);
+    }""")
     page.keyboard.press("Space")
+    assert page.evaluate("""() => Object.values(__ph.traffic.pools).every(p =>
+        p.near.count + p.far.count <= p.active.size &&
+        p.far.geometry.index.count < p.near.geometry.index.count
+    )""")
     points = page.evaluate("""() => {
         const {camera, traffic} = __ph;
         const points = [];
@@ -51,6 +61,10 @@ def check_scene(page):
         return r && Math.abs(__ph.camera.position.z - r.z) < 10 + r.len * .54
             && __ph.camera.position.y < 11;
     }""")
+    page.keyboard.press("2")
+    page.wait_for_function("""() => __ph.camera.position.y > 500 &&
+        Object.values(__ph.traffic.pools).every(p => !p.near.count)""")
+    assert page.evaluate("!!__ph.picker().selected?.rec"), "Changing detail lost the selected packet"
     page.keyboard.press("Escape")
     page.keyboard.press("1")
 
