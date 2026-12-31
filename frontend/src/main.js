@@ -331,6 +331,8 @@ function step(now, render) {
   if (render) {
     picker.update(t);
     updateCamera(now);
+    camera.updateMatrixWorld();
+    traffic.labels.layout(camera, traffic.labeled, window.innerHeight);
     composer.render();
     if (shotPending) {
       shotPending = false;

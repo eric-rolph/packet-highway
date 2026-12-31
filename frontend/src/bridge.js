@@ -59,7 +59,7 @@ function asphalt(side, width) {
   const map = new THREE.CanvasTexture(c);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.y = 10;
+  map.repeat.y = 12;
   map.anisotropy = 8;
   return map;
 }
@@ -91,7 +91,7 @@ export function buildBridge(group, totalW) {
   along(0, 0.32, 0.23, 0.03, steel);
   for (const s of [-1, 1]) {
     const deck = new THREE.Mesh(
-      new THREE.PlaneGeometry(half - mid, span),
+      new THREE.PlaneGeometry(half - mid, span * 1.2),
       new THREE.MeshBasicMaterial({ map: asphalt(s, half - mid) }),
     );
     deck.rotation.x = -Math.PI / 2;
@@ -106,7 +106,7 @@ export function buildBridge(group, totalW) {
     along(x, 1.59, 0.38, 0.29, steel);
     along(x - s * 0.22, 1.62, 0.14, 0.11, tint, 2.3);
     along(inner, 0.48, 0.74, 1, dark);
-    along(inner, 0.98, 0.65, 0.11, tint, 1.65);
+    along(inner, 0.98, 0.38, 0.11, tint, 1.4);
     for (let z = -HALF_LEN + 2.5; z < HALF_LEN; z += 5) {
       beam([x, 1, z], [x, 1.6, z], 0.23, 0.25, steel);
       beam([inner + s * 0.39, 0.5, z], [inner + s * 0.39, 0.5, z + 1.45], 0.06, 0.21, tint, 2.6);
@@ -148,11 +148,26 @@ export function buildBridge(group, totalW) {
   }
   for (const z of [-HALF_LEN - 6, HALF_LEN + 6]) {
     // Carry long vehicles over the water while they enter and leave the timeline.
-    const end = Math.sign(z) * HALF_LEN;
+    const dir = Math.sign(z);
+    const end = dir * HALF_LEN;
+    const mouth = end + dir * 18, back = end + dir * 48;
+    beam([0, 11, mouth], [0, 11, back], totalW + 6, 3.5, dark, 1);
+    beam([0, 5, back], [0, 5, back + dir], totalW, 11, 0x030818, 1);
+    beam([0, 4.6, mouth], [0, 4.6, back], mid * 2, 9.4, steel);
+    beam([0, 0.1, end], [0, 0.1, mouth], mid * 2, .4, dark, 1);
     beam([0, -6.55, end], [0, -6.55, end + Math.sign(z) * 55], totalW, 13, dark);
-    beam([0, -8, end + Math.sign(z) * 55], [0, -8, end + Math.sign(z) * 82], totalW * 2.4, 15, steel);
+    // Quays connect the skyline to the water in the overhead and orbit views.
+    beam([0, -9, dir * 353], [0, -9, dir * 606], 950, 9, dark, 1);
+    beam([dir * 370, -10, -353], [dir * 370, -10, 353], 215, 8, 0x1f2b42, 1);
+    beam([dir * 265, -6, -353], [dir * 265, -6, 353], 3, 1, steel);
     for (const s of [-1, 1]) {
       const x = s * (half + 1);
+      beam([x, 4, mouth], [x, 4, back], 3, 11, steel);
+      beam([s * mid, 10, mouth], [s * half, 10, mouth], .3, .5, s > 0 ? 0x49ddff : 0xff69c4, 1.65);
+      for (let j = 0; j < LANES.length; j++) {
+        const lane = s * (mid + (j + .5) * HIGHWAY.laneWidth);
+        beam([lane, 9.1, mouth], [lane, 9.1, back], .24, .18, 0xffc381, 2);
+      }
       beam([x, -7, z], [x, 27, z], 2.1, 2.6, steel);
       beam([x - s * 12, 26, z], [x, 15, z], 1.2, 1.4, steel);
       beam([0, 25.9, z], [x, 25.9, z], 2.7, 2.8, dark);

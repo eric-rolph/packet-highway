@@ -225,6 +225,7 @@ export class VehiclePool {
 export class LabelPool {
   constructor(scene, cap = 24) {
     this.entries = [];
+    this.inView = [];
     this.free = [];
     for (let i = 0; i < cap; i++) {
       const canvas = document.createElement('canvas');
@@ -234,7 +235,7 @@ export class LabelPool {
       spr.scale.set(5.9, 2.95, 1);
       spr.visible = false;
       scene.add(spr);
-      this.entries.push({ spr, canvas, tex });
+      this.entries.push({ spr, canvas, tex, screen: new THREE.Vector3() });
       this.free.push(i);
     }
   }
@@ -259,6 +260,45 @@ export class LabelPool {
     tex.needsUpdate = true;
     spr.visible = true;
     return idx;
+  }
+
+  // Re-evaluate even on a frozen road. A camera move changes which
+  // counts fit without obscuring the nearest vehicle's label.
+  layout(camera, labeled, height) {
+    if (!labeled.size) return;
+    const items = this.inView;
+    items.length = 0;
+    const focal = height * camera.projectionMatrix.elements[5] / 2;
+    for (const idx of labeled.keys()) {
+      const entry = this.entries[idx];
+      const { spr, screen } = entry;
+      spr.visible = false;
+      screen.copy(spr.position).applyMatrix4(camera.matrixWorldInverse);
+      const pixels = focal / -screen.z;
+      if (pixels * 5.9 < 18) continue;
+      screen.applyMatrix4(camera.projectionMatrix);
+      if (Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1 || Math.abs(screen.z) > 1) continue;
+      screen.x *= height * camera.aspect / 2;
+      screen.y *= height / 2;
+      entry.width = THREE.MathUtils.clamp(5.9 * pixels, 32, 68);
+      const scale = entry.width / pixels;
+      spr.scale.set(scale, scale / 2, 1);
+      items.push(entry);
+    }
+    items.sort((a, b) => a.screen.z - b.screen.z);
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i];
+      a.spr.visible = true;
+      for (let j = 0; j < i; j++) {
+        const b = items[j];
+        if (!b.spr.visible) continue;
+        const gap = (a.width + b.width) / 2 + 4;
+        if (Math.abs(a.screen.x - b.screen.x) < gap && Math.abs(a.screen.y - b.screen.y) < gap / 2) {
+          a.spr.visible = false;
+          break;
+        }
+      }
+    }
   }
 
   position(idx, x, y, z) {
