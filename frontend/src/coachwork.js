@@ -32,6 +32,7 @@ export const PANEL = {
   engine: -23,
   fairing: -24,
   cartGlass: -25,
+  patrol: -26,
 };
 export const SIDES = [-1, 1];
 
@@ -150,7 +151,7 @@ export function workshop(distant) {
     const depth = rear ? 1 : -1;
     const backing = [];
     for (const [x, y, z, h] of rows) {
-      const dx = Math.sign(x) * Math.min(0.065, Math.abs(x) * 0.18);
+      const dx = Math.sign(x) * Math.min(0.034, Math.abs(x) * 0.13);
       backing.push(
         side * x,
         y + h + 0.004,

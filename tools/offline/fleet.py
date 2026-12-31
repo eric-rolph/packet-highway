@@ -51,7 +51,7 @@ def capture(page, url, directory):
             const {traffic, scene, camera} = __ph, pool = traffic.pools[kind];
             traffic.clear();
             const rec = pool.spawn({x:18, speed:0, dirSign:1, color, scaleL,
-                beaconColor:0x3388ff, yBase:kind==='drone'?1.4:0});
+                beaconColor:kind==='police'?0xffffff:0x3388ff, yBase:kind==='drone'?1.4:0});
             rec.z = rec.born = 0;
             pool.update(0,1);
             scene.onBeforeRender = () => {

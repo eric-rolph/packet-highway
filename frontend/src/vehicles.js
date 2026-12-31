@@ -10,8 +10,9 @@
 // spawn time that sphere is degenerate and every click-ray misses. We assign
 // a fixed sphere covering the whole highway instead.
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { buildVehicle } from './fleet.js';
-import { vehicleMaterial } from './vehicleMaterial.js';
+import { lightBarMaterial, vehicleMaterial } from './vehicleMaterial.js';
 import { HALF_LEN, TYPE_SPECS } from './config.js';
 
 const _dummy = new THREE.Object3D();
@@ -116,8 +117,8 @@ export class VehiclePool {
 
     this.beacons = null;
     if (this.hasBeacon) {
-      this.beaconMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 1 });
-      this.beacons = new THREE.InstancedMesh(new THREE.BoxGeometry(1.21, .143, .283), this.beaconMat, this.cap);
+      this.beaconMat = lightBarMaterial();
+      this.beacons = new THREE.InstancedMesh(new RoundedBoxGeometry(1.21, .093, .276, 2, .039), this.beaconMat, this.cap);
       this.beacons.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.beacons.frustumCulled = false;
       this.beacons.raycast = () => {};            // clicks go to the car body
@@ -226,7 +227,7 @@ export class VehiclePool {
       _dummy.updateMatrix();
       this.mesh.setMatrixAt(rec.idx, _dummy.matrix);
       if (this.beacons) {
-        _dummy.position.y = y + 1.706 * grow;
+        _dummy.position.y = y + 1.719 * grow;
         _dummy.position.z -= .14 * rec.dirSign * grow;
         _dummy.scale.set(grow, grow, grow);
         _dummy.updateMatrix();

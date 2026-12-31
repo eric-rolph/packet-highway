@@ -93,13 +93,31 @@ const panelShader = `
   } else if (part == PLATE && freightReady) {
     diffuseColor.rgb = texture2D(freightMap,vec2(.076,.322)+vec2(.137,.036)*uv).rgb;
     emission = .23;
-  } else if (part == DOORS && surfacesReady) {
+  } else if ((part == DOORS || part == PATROL) && surfacesReady) {
     float halfDoor = -z+uv.x-.32;
     vec2 door = vec2(.5+(z+.13)/(2.*halfDoor),(.96-.039*z-y)/.727);
     float bound = min(min(door.x,1.-door.x),min(door.y,1.-door.y));
     float weight = smoothstep(-.014,.012,bound)*smoothstep(.78,.871,x);
     vec3 panel = texture2D(surfacesMap,vec2(.003)+clamp(door,0.,1.)*vec2(.994,.245)).rgb;
     diffuseColor.rgb = mix(diffuseColor.rgb,enamel(diffuseColor.rgb,panel),weight);
+    // Fine shut lines at the hood and trunk lid, measured in rest space.
+    float bonnet = z - halfDoor;
+    float cut = abs(x-.709+bonnet*.176);
+    float gap = 1.-smoothstep(.002,.011+min(.019,fwidth(cut)),cut);
+    diffuseColor.rgb *= 1.-.75*gap*smoothstep(.023,.178,bonnet)*smoothstep(.606,.73,y);
+    float trunk = abs(x-.617-.07*(y-.68));
+    diffuseColor.rgb *= 1.-.71*(1.-smoothstep(.003,.012,trunk))*step(z,-halfDoor-.58)*smoothstep(.42,.51,y);
+    if (part == PATROL && x>.81) {
+      float band = abs(y-.637+.033*z);
+      float stripe = max(1.-smoothstep(.096,.104,band),1.-smoothstep(.006,.01,abs(band-.124)));
+      stripe *= 1.-smoothstep(.95,1.22,abs(z+.12));
+      diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.009,.019,.043),stripe);
+      vec2 badge = vec2(z-.346,y-.626);
+      float radius = length(badge);
+      float star = .092+.03*cos(5.*atan(badge.x,badge.y));
+      float foil = max(1.-smoothstep(star-.013,star,radius),1.-smoothstep(.004,.009,abs(radius-.136)));
+      diffuseColor.rgb = mix(diffuseColor.rgb,vec3(.89,.611,.22),foil);
+    }
   } else if (part == TANK) {
     float band = abs(y-2.055);
     float stripe = max(1.-smoothstep(.326,.338,band),1.-smoothstep(.013,.022,abs(band-.401)));
@@ -274,6 +292,32 @@ export function vehicleMaterial(type = 'sedan', distant = false) {
       shader.fragmentShader
         .replace('#include <roughnessmap_fragment>', panelShader)
         .replace('#include <opaque_fragment>', reflectionShader);
+  };
+  return mat;
+}
+
+// The segmented diffuser is opaque. Pulse its LED output so the dark
+// housing and individual reflectors remain visible between flashes.
+export function lightBarMaterial() {
+  const mat = new THREE.MeshBasicMaterial();
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader =
+      'varying vec3 vBar;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vBar = position;');
+    shader.fragmentShader =
+      'varying vec3 vBar;\n' +
+      shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `
+        float line = abs(vBar.y);
+        float mask = 1.-smoothstep(.029,.042,line);
+        float cell = abs(fract(vBar.x*12.)-.5);
+        float led = (1.-smoothstep(.235,.449,cell))*(1.-smoothstep(.012,.028,line));
+        vec3 lens = outgoingLight*(.32+led*2.52)*opacity;
+        outgoingLight = mix(vec3(.018,.024,.037),lens,mask);
+        #include <opaque_fragment>
+      `,
+      );
   };
   return mat;
 }

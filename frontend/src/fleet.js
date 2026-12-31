@@ -1,18 +1,5 @@
 import { TYPE_SPECS } from './config.js';
-import {
-  workshop,
-  PANEL,
-  PAINT,
-  GLASS,
-  RUBBER,
-  TRIM,
-  STEEL,
-  CHROME,
-  LED,
-  AMBER,
-  RED,
-  SIDES,
-} from './coachwork.js';
+import { workshop, PANEL, PAINT, GLASS, RUBBER, TRIM, STEEL, LED, AMBER, RED, SIDES } from './coachwork.js';
 import { deliveryVan, hauler } from './freight.js';
 
 function passenger(m, f, type) {
@@ -42,7 +29,7 @@ function passenger(m, f, type) {
     null,
     0.478,
     40,
-    PANEL.doors,
+    patrol ? PANEL.patrol : PANEL.doors,
     rearWheel,
   );
   m.canopy(
@@ -86,10 +73,12 @@ function passenger(m, f, type) {
     rod(TRIM, 0.037, [s * (w - 0.14), 1.036, 0.746], [x, 1.12, 0.76]);
     oval(patrol ? TRIM : PAINT, x, 1.132, 0.752, 0.149, 0.064, 0.117);
     oval(STEEL, x, 1.139, 0.672, 0.111, 0.047, 0.044);
-    if (patrol) {
-      block(TRIM, x * 0.969, 0.717, 0, 0.036, 0.264, 1.94);
-      oval(CHROME, x * 0.997, 0.711, 0.361, 0.017, 0.163, 0.151);
-    }
+    // Lower side intakes sit behind the leading edge of the grille.
+    m.panel(PANEL.vents, s, [
+      [0.636, 0.437, f - 0.007, 0.072],
+      [w - 0.176, 0.446, f - 0.047, 0.092],
+      [w - 0.092, 0.471, f - 0.159, 0.042],
+    ]);
     m.panel(PANEL.head, s, [
       [0.466, 0.626, f + 0.022, 0.056],
       [0.643, 0.656, f + 0.004, 0.091],
@@ -109,7 +98,15 @@ function passenger(m, f, type) {
     oval(STEEL, s * 0.596, 0.32, b - 0.021, 0.102, 0.06, 0.049);
     oval(RUBBER, s * 0.596, 0.321, b - 0.045, 0.088, 0.045, 0.044);
   }
-  if (type !== 'sedan') block(TRIM, 0, 1.61, -0.14, 1.265, 0.087, 0.323);
+  if (type !== 'sedan') {
+    for (const s of SIDES) block(TRIM, s * 0.438, 1.609, -0.14, 0.104, 0.109, 0.16);
+    body(TRIM, [
+      [-0.284, 0.544, 1.646, 1.677],
+      [-0.26, 0.606, 1.642, 1.682],
+      [-0.022, 0.606, 1.642, 1.682],
+      [0.006, 0.544, 1.646, 1.677],
+    ]);
+  }
   axle(rearWheel, 0.387, w + 0.032, rearWheel, true);
   axle(frontWheel, 0.387, w + 0.032, frontWheel, true);
 }
