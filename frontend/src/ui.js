@@ -123,8 +123,10 @@ export class UI {
       const i = Math.min(h.n - 1, Math.floor(frac * h.n));
       scrubTip.textContent = `${fmtDur(frac * this._playbackDuration)} · ${h.totals[i]} pkts`
         + (h.tickRst[i] ? ' · RST' : '') + (h.tickDns[i] ? ' · DNS error' : '');
-      scrubTip.style.left = `${(frac * 100).toFixed(2)}%`;
       scrubTip.classList.remove('hidden');
+      // Measure the full label, including any failure markers, before placing it.
+      const pad = Math.min(scrubTip.offsetWidth, rect.width) / 2;
+      scrubTip.style.left = `${Math.max(pad, Math.min(rect.width - pad, frac * rect.width))}px`;
     });
     scrub.addEventListener('pointerleave', () => scrubTip.classList.add('hidden'));
 
