@@ -1,0 +1,13 @@
+{
+  "dependencies": {
+    "@tailwindcss/cli": "4.3.5",
+    "esbuild": "0.28.2",
+    "tailwindcss": "4.3.5",
+    "three": "0.180.0"
+  },
+  "name": "packet-highway-offline",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}

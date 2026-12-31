@@ -270,11 +270,13 @@ export class VehiclePool {
     const done = [];
     const droneY = this.type === 'drone';
     for (const rec of this.active.values()) {
-      rec.z += rec.dirSign * rec.speed * dt;
+      if (rec.arrival != null) {
+        rec.z = rec.dirSign * (rec.speed * (t - rec.arrival) - HALF_LEN - 4);
+      } else rec.z += rec.dirSign * rec.speed * dt;
       // cull only past the EXIT gate (z grows toward travel direction)
       if (rec.z * rec.dirSign > HALF_LEN + 16) { done.push(rec.idx); continue; }
       if (rec.born < 0) rec.born = t;
-      const ramp = Math.min((t - rec.born) / 0.25, 1);
+      const ramp = rec.arrival != null ? 1 : Math.min((t - rec.born) / 0.25, 1);
       const grow = ramp * (2 - ramp); // ease-out scale-in at the gate
       const y = droneY ? rec.yBase + Math.sin(t * 3 + rec.bobPhase) * 0.45 : 0;
       _dummy.position.set(rec.x, y, rec.z);
@@ -305,6 +307,10 @@ export class VehiclePool {
 
   clear() {
     for (const idx of [...this.active.keys()]) this.release(idx);
+    this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.lights) this.lights.instanceMatrix.needsUpdate = true;
+    if (this.beacons) this.beacons.instanceMatrix.needsUpdate = true;
+    this.recycled = 0;
   }
 }
 
@@ -403,16 +409,16 @@ export class FlarePool {
   /** Repeated failures against the same target GROW one flare (a dead
    *  service = one tall stack; a port scan = a strip of stacks) instead of
    *  sprinkling indistinguishable blinks at random positions. */
-  spawn({ x, z, color, meta, key }) {
+  spawn({ x, z, color, meta, key, at }) {
     if (key) {
       const existing = this.byKey.get(key);
+      if (existing && at != null && at - existing.born > this.ttl) this.release(existing.idx);
       if (existing && this.active.has(existing.idx)) {
         const m = existing.meta;
         m.attempts = (m.attempts ?? 1) + 1;
-        if (meta.rst) m.rst = meta.rst;
-        m.flowEvent = meta.flowEvent;
-        m.syn = meta.syn;
-        existing.refresh = true;
+        Object.assign(m, meta);
+        existing.refresh = at == null;
+        if (at != null) existing.born = at;
         existing.boost = Math.min(1 + Math.log2(m.attempts) * 0.35, 2.4);
         this.mesh.setColorAt(existing.idx, _color.set(color));
         this.mesh.instanceColor.needsUpdate = true;
@@ -426,7 +432,7 @@ export class FlarePool {
       idx = this.free.pop();
     }
     meta.attempts = meta.attempts ?? 1;
-    const rec = { idx, x, z, yBase: 0, born: -1, boost: 1, refresh: false, key, meta };
+    const rec = { idx, x, z, yBase: 0, born: at ?? -1, replay: at != null, boost: 1, refresh: false, key, meta };
     this.active.set(idx, rec);
     if (key) this.byKey.set(key, rec);
     this.mesh.setColorAt(idx, _color.set(color));
@@ -445,11 +451,11 @@ export class FlarePool {
   update(dt, t) {
     const done = [];
     for (const rec of this.active.values()) {
-      if (rec.born < 0 || rec.refresh) { rec.born = t; rec.refresh = false; }
+      if ((!rec.replay && rec.born < 0) || rec.refresh) { rec.born = t; rec.refresh = false; }
       const age = t - rec.born;
       if (age > this.ttl) { done.push(rec.idx); continue; }
       const fade = age > this.ttl - 2 ? (this.ttl - age) / 2 : 1;
-      const ramp = Math.min(age / 0.3, 1);
+      const ramp = rec.replay ? 1 : Math.min(age / 0.3, 1);
       const s = ramp * (2 - ramp) * fade * rec.boost;
       _dummy.position.set(rec.x, 0, rec.z);
       _dummy.rotation.set(0, 0, 0);
@@ -464,5 +470,6 @@ export class FlarePool {
 
   clear() {
     for (const idx of [...this.active.keys()]) this.release(idx);
+    this.mesh.instanceMatrix.needsUpdate = true;
   }
 }

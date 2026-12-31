@@ -62,10 +62,12 @@ export class DnsTracker {
     if (p.dns_qr === 0) {
       this.counts.queries++;
       if (isMulticastDst(p)) return null; // discovery chatter — no answer expected
+      const key = `${p.dns_id}|${p.src}:${p.sport}>${p.dst}:${p.dport}`;
+      this.pending.delete(key); // renew the deadline at the back of the queue
       if (this.pending.size >= PENDING_CAP) {
         this.pending.delete(this.pending.keys().next().value);
       }
-      this.pending.set(`${p.dns_id}|${p.src}:${p.sport}>${p.dst}:${p.dport}`, { t: p.ts, pkt: p });
+      this.pending.set(key, { t: p.ts, pkt: p });
       return null;
     }
     // response: match the reversed tuple
@@ -94,9 +96,10 @@ export class DnsTracker {
   }
 
   /** Expire unanswered queries. Returns timeout events to visualize. */
-  tick(now) {
+  tick(now, ordered = false) {
     const out = [];
     for (const [k, v] of this.pending) {
+      if (ordered && now - v.t <= this.timeoutSec) break;
       if (now - v.t > this.timeoutSec) {
         this.pending.delete(k);
         this.counts.timeouts++;

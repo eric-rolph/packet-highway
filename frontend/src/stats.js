@@ -21,7 +21,11 @@ export class StatsEngine {
     this.totalBytes = 0;
   }
 
-  add(p) {
+  add(p, windowStart = -Infinity) {
+    this.totalPkts++;
+    this.totalBytes += p.size;
+    // On seek only totals need packets older than the visible graph.
+    if (p.ts < windowStart) return;
     const sec = Math.floor(p.ts);
     let b = this.buckets.get(sec);
     if (!b) {
@@ -41,8 +45,6 @@ export class StatsEngine {
       tk.bytes += p.size; tk.pkts++;
       b.talkers.set(ip, tk);
     }
-    this.totalPkts++;
-    this.totalBytes += p.size;
   }
 
   prune(now) {

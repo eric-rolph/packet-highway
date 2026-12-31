@@ -2,7 +2,10 @@
 // with automatic zero-backend Browser Standalone fallback for GitHub Pages.
 import { BrowserDemoStream, generateSampleTimeline, parsePcapBuffer } from './browser_engine.js';
 
-let backendAvailable = null; // null = unknown, true = FastAPI backend, false = static browser mode
+const staticPage = typeof location !== 'undefined' &&
+  (location.protocol === 'file:' || location.hostname?.endsWith('.github.io') ||
+   globalThis.document?.documentElement?.hasAttribute('data-standalone'));
+let backendAvailable = staticPage ? false : null; // null = unknown, true = FastAPI backend, false = static browser mode
 
 export function isBrowserStandalone() {
   return backendAvailable === false;
@@ -75,6 +78,7 @@ export class LiveSource {
 }
 
 export async function fetchInterfaces() {
+  if (staticPage) return [];
   try {
     const r = await fetch('./api/interfaces');
     const ct = r.headers.get('content-type') || '';

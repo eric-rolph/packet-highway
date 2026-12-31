@@ -23,14 +23,15 @@ export class Playback {
   get loaded() { return !!this.meta; }
   get progress() {
     if (!this.meta) return 0;
-    return (this.t - this.meta.start) / this.meta.duration;
+    if (this.atEnd) return 1;
+    return (this.t - this.meta.start) / (this.meta.end - this.meta.start);
   }
   get atEnd() { return this.meta && this.t >= this.meta.end; }
 
   seekFrac(frac) {
     if (!this.meta) return;
     const clamped = Number.isFinite(frac) ? Math.min(Math.max(frac, 0), 1) : 0;
-    this.seek(this.meta.start + clamped * (this.meta.duration || 0));
+    this.seek(clamped === 1 ? this.meta.end : this.meta.start + clamped * (this.meta.end - this.meta.start));
   }
 
   seek(t) {
@@ -45,18 +46,21 @@ export class Playback {
     this.i = lo;
   }
 
+  // Include every packet at the requested instant, even with duplicate timestamps.
+  consumeThrough(t) {
+    const from = this.i;
+    while (this.i < this.packets.length && this.packets[this.i].ts <= t) this.i++;
+    return this.packets.slice(from, this.i);
+  }
+
   /** Advance by dt wall-seconds; returns packets crossed. */
   tick(dt) {
     if (!this.playing || !this.meta) return [];
     this.t += dt * this.speed;
-    const out = [];
-    while (this.i < this.packets.length && this.packets[this.i].ts <= this.t) {
-      out.push(this.packets[this.i++]);
-    }
     if (this.t >= this.meta.end) {
       this.t = this.meta.end;
       this.playing = false;
     }
-    return out;
+    return this.consumeThrough(this.t);
   }
 }

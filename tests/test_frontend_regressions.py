@@ -160,9 +160,10 @@ def test_ui_and_histogram_runtime_regression_guards():
     assert "HALF_LEN + 55" not in scene_js
 
 
-def test_node_browser_engine_and_sources_unit_suite():
+@pytest.mark.parametrize("suite", ["browser_engine.test.mjs", "replay.test.mjs"])
+def test_node_frontend_suite(suite):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    test_file = ROOT / "tests" / "browser_engine.test.mjs"
+    test_file = ROOT / "tests" / suite
     subprocess.run([node, "--test", str(test_file)], check=True)

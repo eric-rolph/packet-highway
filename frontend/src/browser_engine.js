@@ -275,6 +275,13 @@ export class BrowserDemoStream {
   start() {
     if (this.timer) return;
     this.h.onHello?.({ type: 'hello', mode: 'demo', browserOnly: true });
+    // Populate the road immediately with a short synthetic history.
+    if (this.h.onHistory) {
+      const now = Date.now() / 1000;
+      const packets = [];
+      for (let i = 150; i >= 0; i--) packets.push(...this.emitter.emitBurst(now - i * 0.095));
+      this.h.onHistory(packets, now);
+    }
     this.timer = setInterval(() => {
       const items = this.emitter.emitBurst(Date.now() / 1000);
       if (items.length) this.h.onPackets?.(items, 0);

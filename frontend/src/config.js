@@ -126,12 +126,13 @@ export function isControl(p) {
   return p.flags.includes('S') || p.flags.includes('F') || p.flags.includes('R');
 }
 
-/** Canonical flow key for a packet (order-independent 4-tuple), or null. */
+/** Canonical flow key for a packet (transport and order-independent endpoints), or null. */
 export function flowKeyOf(p) {
   if (!p || p.sport == null || p.dport == null) return null;
   const a = `${p.src}:${p.sport}`;
   const b = `${p.dst}:${p.dport}`;
-  return a < b ? `${a}|${b}` : `${b}|${a}`;
+  const pair = a < b ? `${a}|${b}` : `${b}|${a}`;
+  return `${p.transport}|${pair}`;
 }
 
 // Vehicle metaphors:

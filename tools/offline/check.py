@@ -1,0 +1,60 @@
+"""Optional smoke test for the standalone artifact. Requires Playwright and Chrome."""
+import json
+import struct
+import sys
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+
+def example_capture():
+    """Ethernet, IPv4 and TCP headers for a synthetic refused connection."""
+    pcap = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+    endpoints = [(b"\xc0\xa8\x01\x01", 55555), (b"\xc0\x00\x02\x01", 443)]
+    for i, flags in enumerate((2, 20)):
+        (src, sport), (dst, dport) = endpoints
+        eth = bytes(12) + b"\x08\x00"
+        ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40, 0, 0, 64, 6, 0, src, dst)
+        tcp = struct.pack("!HHIIBBHHH", sport, dport, 0, 0, 80, flags, 1024, 0, 0)
+        frame = eth + ip + tcp
+        pcap += struct.pack("<IIII", 100 + i, 0, len(frame), len(frame)) + frame
+        endpoints.reverse()
+    return pcap
+
+
+def check_capture(page):
+    page.locator("#tab-pcap").click()
+    page.locator("#file-input").set_input_files({
+        "name": "example.pcap", "mimeType": "application/octet-stream", "buffer": example_capture(),
+    })
+    page.wait_for_function("window.__ph.playback.meta?.filename === 'example.pcap'")
+    page.locator("#inspect").click()
+    page.locator("[data-kind=rst]").click()
+    page.locator(".packet").click()
+    assert page.evaluate("!__ph.playback.playing && __ph.flows.counts.refused === 1")
+    page.locator(".inspection .conversation").click()
+    with page.expect_download() as download:
+        page.locator("#x-save").click()
+    saved = json.loads(download.value.path().read_bytes())
+    assert [p["flags"] for p in saved["packets"]] == ["S", "RA"]
+    for width, height in [(1440, 900), (768, 920), (390, 844), (320, 640)]:
+        page.set_viewport_size({"width": width, "height": height})
+        for selector in ("header", "#explorer", "#playback-bar", "#control-bar"):
+            assert page.locator(selector).evaluate("e => e.scrollWidth <= e.clientWidth + 1"), selector
+
+
+if __name__ == "__main__":
+    file = Path(sys.argv[1] if len(sys.argv) > 1 else "packet-highway.html").resolve()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome")
+        page = browser.new_page(offline=True)
+        errors, requests = [], []
+        page.on("pageerror", errors.append)
+        page.on("request", lambda r: requests.append(r.url))
+        page.goto(file.as_uri())
+        page.wait_for_function("window.__ph && __ph.stats.totalPkts > 0")
+        check_capture(page)
+        assert not errors, errors
+        assert requests == [file.as_uri()], requests
+        browser.close()
+    print("Offline capture review passed")

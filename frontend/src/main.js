@@ -10,6 +10,8 @@ import { Picker } from './picking.js';
 import { StatsEngine } from './stats.js';
 import { FlowTracker } from './flows.js';
 import { DnsTracker } from './dns.js';
+import { Replay } from './replay.js';
+import { Explorer } from './explorer.js';
 import { Playback } from './playback.js';
 import { LiveSource, fetchInterfaces, fetchSample, uploadPcap, isBrowserStandalone } from './sources.js';
 import { computeBuckets } from './histogram.js';
@@ -27,6 +29,9 @@ const flows = new FlowTracker(3);
 const dns = new DnsTracker(5);
 const playback = new Playback();
 
+const replay = new Replay({ traffic, stats, flows, dns, sampleStatus });
+let loading = 0;
+let captureDescription = '';
 let mode = 'live';
 let liveDropped = 0;
 let lastStormWarn = -1e9;
@@ -43,12 +48,34 @@ function trackPacket(p) {
   if (dnsEv) traffic.spawnDnsFlare(dnsEv);
 }
 
-function ingestPacket(p) {
-  trackPacket(p);   // analysis first: spawn colors depend on it
-  traffic.ingest(p);
+function sampleStatus(t) {
+  const c = flows.counts, dc = dns.counts;
+  if (!statusRing.length || t - statusRing.at(-1).t >= 0.25) {
+    statusRing.push({
+      t, est: c.established, half: c.halfOpen, ref: c.refused,
+      retrans: c.retrans, fail: dc.nxdomain + dc.servfail + dc.timeouts,
+      ok: dc.ok, pkts: stats.totalPkts,
+    });
+    while (statusRing.length > 1 && statusRing[0].t < t - 60) statusRing.shift();
+  }
+}
+
+async function openCapture(label, read) {
+  const request = ++loading;
+  ui.setPcapMeta(label);
+  try {
+    const data = await read();
+    if (request === loading) loadTimeline(data);
+  } catch (err) {
+    if (request !== loading) return;
+    ui.setPcapMeta(captureDescription);
+    ui.toast(String(err.message ?? err), 'error');
+  }
 }
 
 function resetWorld() {
+  lastStormWarn = -1e9;
+  currentReasons = [];
   traffic.clear();
   stats.reset();
   flows.reset();
@@ -63,12 +90,18 @@ function resetWorld() {
 const live = new LiveSource({
   onHello: (msg) => {
     ui.setCaptureState(true);
-    ui.toast(msg.browserOnly
-      ? 'Browser Demo Mode — live synthetic highway running locally. Switch to PCAP to inspect your own .pcap/.pcapng privately in-browser!'
-      : msg.mode === 'demo'
-        ? 'Demo traffic stream started — synthetic packets, no capture needed.'
-        : `Capturing on ${msg.iface ?? 'default interface'}${msg.bpf ? ` (filter: ${msg.bpf})` : ''}`,
+    if (msg.browserOnly) {
+      document.body.classList.add('standalone');
+      return;
+    }
+    ui.toast(msg.mode === 'demo'
+      ? 'Demo traffic stream started — synthetic packets, no capture needed.'
+      : `Capturing on ${msg.iface ?? 'default interface'}${msg.bpf ? ` (filter: ${msg.bpf})` : ''}`,
       'success');
+  },
+  onHistory(packets, now) {
+    replay.advance(packets, now);
+    traffic.resumeLive(performance.now() / 1000, now);
   },
   onPackets: (items, dropped) => {
     if (mode !== 'live') return;
@@ -83,12 +116,17 @@ const live = new LiveSource({
 ui = new UI({
   onModeSwitch(next) {
     if (next === mode) return;
+    loading++;
     mode = next;
+    explorer.close();
+    ui.setPcapMeta(captureDescription);
     if (live.running) live.stop();
     playback.playing = false;
     resetWorld();
     ui.setMode(mode);
     ui.setPlaybackVisible(mode === 'pcap' && playback.loaded);
+    if (mode === 'pcap' && playback.loaded) replay.restore(playback);
+    uiTimer = 1;
   },
   onCaptureToggle() {
     if (live.running) { live.stop(); return; }
@@ -97,23 +135,11 @@ ui = new UI({
     const bpf = document.getElementById('bpf-input').value.trim();
     live.start(sel === '__demo__' ? { demo: true } : { iface: sel, bpf });
   },
-  async onFileSelected(file) {
-    ui.setPcapMeta(`parsing ${file.name}…`);
-    try {
-      loadTimeline(await uploadPcap(file));
-    } catch (err) {
-      ui.setPcapMeta('');
-      ui.toast(String(err.message ?? err), 'error');
-    }
+  onFileSelected(file) {
+    return openCapture(`Reading ${file.name}…`, () => uploadPcap(file));
   },
-  async onLoadSample() {
-    ui.setPcapMeta('generating sample capture…');
-    try {
-      loadTimeline(await fetchSample());
-    } catch (err) {
-      ui.setPcapMeta('');
-      ui.toast(String(err.message ?? err), 'error');
-    }
+  onLoadSample() {
+    return openCapture('Creating sample…', fetchSample);
   },
   onPlayToggle() {
     if (mode === 'live') {
@@ -124,14 +150,15 @@ ui = new UI({
       return;
     }
     if (!playback.loaded) return;
-    if (playback.atEnd) { seekTo(0); }
+    if (playback.atEnd) seekTo(0);
+    if (playback.atEnd) return;
     playback.playing = !playback.playing;
   },
   onSpeedChange(speed) { playback.speed = speed; },
   onScrub(frac) { if (playback.loaded) seekTo(frac); },
   onSeekRelative(sec) {
     if (mode !== 'pcap' || !playback.loaded) return;
-    const dur = playback.meta.duration || 1;
+    const dur = playback.meta.end - playback.meta.start || 1;
     seekTo((playback.t + sec - playback.meta.start) / dur);
   },
   onDetailClose() {
@@ -139,6 +166,7 @@ ui = new UI({
     traffic.setHighlight(null);
   },
   onClearSelection() {
+    explorer.close();
     picker.deselect();
     traffic.setHighlight(null);
   },
@@ -186,9 +214,11 @@ ui = new UI({
       dnstimeout: 'Resolvers that never answered at all.',
     };
     const source = ['nxdomain', 'servfail', 'dnstimeout'].includes(kind) ? dns : flows;
+    explorer.close();
     ui.showHealthList(title, source.recent(kind), hints[kind]);
   },
   onStatusClick() {
+    explorer.close();
     const entries = currentReasons.length
       ? currentReasons.map((r) => ({ target: r, count: 1, extra: '' }))
       : [];
@@ -211,6 +241,7 @@ const picker = new Picker(canvas, camera, traffic, (meta) => {
   if (meta && !meta.aggregate && !meta.flowEvent && !meta.sni) {
     meta._sni = flows.sniFor(flowKeyOf(meta));
   }
+  if (meta) explorer.close();
   ui.showDetail(meta);
   // spotlight the clicked packet's conversation (breakdowns spotlight their SYN's)
   const flowPkt = meta?.flowEvent ? meta.syn : meta;
@@ -219,24 +250,41 @@ const picker = new Picker(canvas, camera, traffic, (meta) => {
 });
 scene.add(picker.ring);
 
+const explorer = new Explorer(ui, (p) => {
+  playback.playing = false;
+  playback.seek(p.ts);
+  restorePosition();
+  const key = flowKeyOf(p);
+  if (key) traffic.setHighlight({ type: 'flow', key });
+}, () => traffic.setHighlight(null));
+
+function restorePosition() {
+  resetWorld();
+  replay.restore(playback);
+  ui.updatePlayback(playback);
+  uiTimer = 1;
+}
+
 function seekTo(frac) {
+  explorer.clearSelection();
   playback.seekFrac(frac);
-  resetWorld(); // vehicles/window/pending-SYNs belong to the old position
+  restorePosition();
 }
 
 function loadTimeline(data) {
   playback.load(data);
+  explorer.load(data);
   ui.setHistogram(computeBuckets(data.packets, data.meta));
   ui.setPlaybackVisible(true);
   const m = data.meta;
-  ui.setPcapMeta(
+  captureDescription =
     `${m.filename} · ${m.count.toLocaleString()} pkts · ${fmtDur(m.duration)}` +
-    `${m.vantage ? ` · vantage ${m.vantage}` : ''}${m.truncated ? ` · truncated at ${m.limit.toLocaleString()}` : ''}`
-  );
+    `${m.vantage ? ` · vantage ${m.vantage}` : ''}${m.truncated ? ` · truncated at ${m.limit.toLocaleString()}` : ''}`;
+  ui.setPcapMeta(captureDescription);
   if (m.truncated) ui.toast(`Large capture: showing the first ${m.limit.toLocaleString()} packets.`, 'info');
-  resetWorld();
-  playback.playing = true;
-  ui.toast(`Loaded ${m.count.toLocaleString()} packets — press SPACE to pause, drag the timeline to scrub.`, 'success');
+  restorePosition();
+  playback.playing = !playback.atEnd;
+  ui.toast('Select Packets to search this capture or jump to a reset.', 'success');
 }
 
 // Debug/automation handle (read-only access for testing)
@@ -272,11 +320,14 @@ function step(now, render) {
   if (render) fps = fps * 0.95 + (dt > 0 ? 1 / dt : 60) * 0.05;
 
   if (mode === 'pcap' && playback.loaded) {
-    for (const p of playback.tick(dt)) ingestPacket(p);
+    if (playback.playing && !ui.scrubbing) {
+      const packets = playback.tick(dt);
+      replay.advance(packets, playback.t);
+    }
     if (render) ui.updatePlayback(playback);
   }
 
-  if (!(frozen && mode === 'live')) traffic.update(dt, t);
+  if (!frozen && mode === 'live') traffic.update(dt, t);
 
   if (render) {
     picker.update(t);
@@ -299,8 +350,10 @@ function step(now, render) {
   if (uiTimer >= 0.25) {
     uiTimer = 0;
     const statsNow = mode === 'pcap' ? (playback.loaded ? playback.t : 0) : Date.now() / 1000;
-    for (const ev of flows.tick(statsNow)) traffic.spawnFlare(ev);
-    for (const ev of dns.tick(statsNow)) traffic.spawnDnsFlare(ev);
+    if (mode === 'live') {
+      for (const ev of flows.tick(statsNow)) traffic.spawnFlare(ev);
+      for (const ev of dns.tick(statsNow)) traffic.spawnDnsFlare(ev);
+    }
     const snap = stats.snapshot(statsNow);
     ui.renderStats(snap, {
       counts: flows.counts,
@@ -319,12 +372,7 @@ function step(now, render) {
     // glanceable verdict — over the last ~60 s, not session-cumulative,
     // so an old incident ages out and a new one isn't diluted by history
     const c = flows.counts, dc = dns.counts;
-    statusRing.push({
-      t: statsNow, est: c.established, half: c.halfOpen, ref: c.refused,
-      retrans: c.retrans, fail: dc.nxdomain + dc.servfail + dc.timeouts,
-      ok: dc.ok, pkts: snap.totalPkts,
-    });
-    while (statusRing.length > 2 && statusRing[0].t < statsNow - 62) statusRing.shift();
+    sampleStatus(statsNow);
     const base = statusRing[0];
     const w = {
       est: c.established - base.est,

@@ -14,6 +14,7 @@
       }
     }
   </script>
+  <link rel="stylesheet" href="./hud.css" />
   <style>
     html, body { height: 100%; margin: 0; background: #05080f; overscroll-behavior: none; }
     #scene-canvas { position: fixed; inset: 0; display: block; touch-action: none; }
@@ -41,53 +42,55 @@
   <canvas id="scene-canvas"></canvas>
 
   <!-- ======================= UI OVERLAY ======================= -->
-  <div class="fixed inset-0 pointer-events-none flex flex-col">
+  <div id="overlay" class="fixed inset-0 pointer-events-none flex flex-col">
 
     <!-- Top bar -->
     <header class="pointer-events-auto m-3 mb-0 panel flex items-center gap-2.5 xl:gap-3 px-3 py-2 flex-wrap lg:flex-nowrap min-w-0">
-      <div class="flex items-center gap-2 shrink-0">
-        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-fuchsia-500 grid place-items-center text-slate-950 font-black text-sm shadow-[0_0_16px_rgba(34,211,238,.5)]">PH</div>
-        <div>
-          <h1 class="text-xs xl:text-sm font-bold tracking-[0.16em] text-slate-100 leading-none whitespace-nowrap">PACKET HIGHWAY</h1>
-          <p class="text-[10px] text-slate-400 leading-tight mt-0.5 whitespace-nowrap">3D network traffic visualizer</p>
-        </div>
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="35" height="35" aria-hidden="true" fill="none" stroke-linejoin="round" stroke-width="3">
+          <path d="M3 31 12 5h4L10 31Z" stroke="#e59ada" fill="#e59ada"/>
+          <path d="M33 31 24 5h-4l6 26Z" stroke="#66e5f6" fill="#66e5f6"/>
+          <path d="M18 31v-9m0-5v-6" stroke="#e8f4ff"/>
+        </svg>
+        <h1>Packet Highway</h1>
       </div>
 
       <!-- Mode tabs -->
       <nav class="flex rounded-lg overflow-hidden border border-slate-700 text-xs font-semibold shrink-0" aria-label="Capture mode">
-        <button id="tab-live" class="px-3.5 py-1.5 bg-cyan-500/20 text-cyan-300 cursor-pointer">LIVE</button>
+        <button id="tab-live" class="px-3.5 py-1.5 bg-cyan-500/20 text-cyan-300 cursor-pointer">Live</button>
         <button id="tab-pcap" class="px-3.5 py-1.5 text-slate-400 hover:text-slate-200 cursor-pointer">PCAP</button>
       </nav>
 
       <!-- Live controls -->
       <div id="live-controls" class="flex items-center gap-2 text-xs min-w-0">
         <select id="iface-select" aria-label="Network interface" class="bg-slate-800/80 border border-slate-700 rounded-md px-2 py-1.5 w-44 xl:w-52 truncate text-slate-200">
-          <option value="__demo__">Demo traffic (no capture)</option>
+          <option value="__demo__">Demo traffic</option>
         </select>
         <input id="bpf-input" type="text" aria-label="BPF filter" placeholder="BPF filter, e.g. tcp port 443"
                class="bg-slate-800/80 border border-slate-700 rounded-md px-2 py-1.5 w-36 xl:w-44 placeholder:text-slate-500" />
         <button id="btn-capture"
                 class="shrink-0 px-3.5 py-1.5 rounded-md font-bold bg-emerald-500/90 hover:bg-emerald-400 text-emerald-950 transition-colors whitespace-nowrap cursor-pointer">
-          ▶ START
+          Start
         </button>
       </div>
 
       <!-- PCAP controls -->
       <div id="pcap-controls" class="hidden flex items-center gap-2 text-xs min-w-0">
         <label class="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-md bg-slate-800/80 border border-slate-700 hover:border-cyan-500 cursor-pointer transition-colors">
-          📁 Open .pcap…
-          <input id="file-input" type="file" accept=".pcap,.pcapng,.cap" class="hidden" />
+          Open capture
+          <input id="file-input" type="file" accept=".pcap,.pcapng,.cap" class="sr-only" />
         </label>
         <button id="btn-sample" class="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-md bg-fuchsia-500/20 border border-fuchsia-500/50 text-fuchsia-300 hover:bg-fuchsia-500/30 transition-colors cursor-pointer">
-          ✨ Load sample
+          Load sample
         </button>
+        <button id="inspect" class="tool" hidden aria-expanded="false" aria-controls="explorer">Packets</button>
         <span id="pcap-meta" class="text-slate-400 truncate max-w-[220px] xl:max-w-[340px]"></span>
       </div>
 
       <div class="grow min-w-1"></div>
-      <div class="flex items-center gap-1.5 shrink-0">
-        <button id="btn-sidebar" aria-label="Toggle stats panel" aria-pressed="true" class="px-2 py-1 rounded-md text-[10px] font-bold border border-cyan-500/50 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 transition-colors cursor-pointer" title="Toggle stats sidebar (H)">◧</button>
-        <button id="btn-shot" aria-label="Save screenshot PNG" class="px-2 py-1 rounded-md text-[10px] font-bold border border-slate-700 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer" title="Save a PNG of the current view">📷</button>
+      <div id="tools" class="flex items-center gap-1.5 shrink-0">
+        <button id="btn-sidebar" aria-label="Toggle stats panel" aria-pressed="true" class="px-2 py-1 rounded-md text-[10px] font-bold border border-cyan-500/50 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 transition-colors cursor-pointer" title="Toggle stats sidebar (H)"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg></button>
+        <button id="btn-shot" aria-label="Save screenshot PNG" class="px-2 py-1 rounded-md text-[10px] font-bold border border-slate-700 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer" title="Save a PNG of the current view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h4l2-3h4l2 3h4v11H2Z"/><circle cx="10" cy="11" r="3"/></svg></button>
         <button id="btn-theme" aria-label="Toggle colorblind-safe palette" aria-pressed="false" class="px-2 py-1 rounded-md text-[10px] font-bold border border-slate-700 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer" title="Toggle colorblind-safe palette">CB</button>
       </div>
       <div id="hud" class="shrink-0 num text-[11px] text-slate-400 flex items-center gap-2.5 xl:gap-3.5 whitespace-nowrap">
@@ -101,20 +104,20 @@
     </header>
 
     <!-- Middle row: stats left, detail right -->
-    <div class="flex-1 flex items-stretch justify-between min-h-0 p-3 gap-3">
+    <div id="workspace" class="flex-1 flex items-stretch justify-between min-h-0 p-3 gap-3">
 
       <!-- Stats panel -->
       <aside id="stats-panel" class="pointer-events-auto panel w-[272px] p-3 flex flex-col gap-3 overflow-y-auto self-start max-h-full shrink-0">
         <button id="status-pill" class="w-full px-3 py-1.5 rounded-lg text-xs font-bold tracking-wide text-left border bg-emerald-500/15 text-emerald-300 border-emerald-500/30 cursor-pointer">● NETWORK OK</button>
         <section>
-          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">BANDWIDTH</h2>
+          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">Bandwidth</h2>
           <div class="grid grid-cols-2 gap-2">
             <div class="bg-slate-800/50 rounded-lg p-2">
-              <div class="text-[10px] text-cyan-400 font-semibold">▼ INBOUND</div>
+              <div class="text-[10px] text-cyan-400 font-semibold">↓ Inbound</div>
               <div id="stat-bw-in" class="num text-base font-bold text-slate-50">0 bps</div>
             </div>
             <div class="bg-slate-800/50 rounded-lg p-2">
-              <div class="text-[10px] text-fuchsia-400 font-semibold">▲ OUTBOUND</div>
+              <div class="text-[10px] text-fuchsia-400 font-semibold">↑ Outbound</div>
               <div id="stat-bw-out" class="num text-base font-bold text-slate-50">0 bps</div>
             </div>
           </div>
@@ -125,21 +128,21 @@
         </section>
 
         <section>
-          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">PROTOCOLS <span class="text-slate-600">60 s window</span></h2>
+          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">Protocols <span class="text-slate-600">60 s window</span></h2>
           <div id="proto-list" class="flex flex-col gap-1 text-xs"></div>
         </section>
 
         <section>
-          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">TCP HEALTH <span class="text-slate-600">handshakes</span></h2>
+          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">TCP health <span class="text-slate-600">handshakes</span></h2>
           <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs num">
-            <div class="flex justify-between"><span class="text-slate-400">✓ established</span><b id="tcph-est" class="text-emerald-400">0</b></div>
-            <div class="flex justify-between"><span class="text-slate-400" title="connections currently open (no FIN/RST seen yet)">⇄ open now</span><b id="tcph-open" class="text-slate-200">0</b></div>
-            <div class="flex justify-between"><span class="text-slate-400">⏳ pending</span><b id="tcph-pending" class="text-slate-200">0</b></div>
-            <div class="flex justify-between"><span class="text-slate-400">⚠ half-open</span><b id="tcph-half" class="text-amber-400">0</b></div>
-            <div class="flex justify-between"><span class="text-slate-400">⛔ refused</span><b id="tcph-refused" class="text-red-400">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400">Established</span><b id="tcph-est" class="text-emerald-400">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400" title="connections currently open (no FIN/RST seen yet)">Open now</span><b id="tcph-open" class="text-slate-200">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400">Pending</span><b id="tcph-pending" class="text-slate-200">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400">Half-open</span><b id="tcph-half" class="text-amber-400">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400">Refused</span><b id="tcph-refused" class="text-red-400">0</b></div>
             <div class="flex justify-between"><span class="text-slate-400">RST seen</span><b id="tcph-rst" class="text-red-300">0</b></div>
             <div class="flex justify-between"><span class="text-slate-400">SYN retries</span><b id="tcph-retries" class="text-amber-300">0</b></div>
-            <div class="flex justify-between"><span class="text-slate-400" title="data segments sent twice = packet loss">🔁 retrans</span><b id="tcph-retrans" class="text-red-300">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400" title="data segments sent twice = packet loss">Retransmits</span><b id="tcph-retrans" class="text-red-300">0</b></div>
             <div class="flex justify-between col-span-2"><span class="text-slate-400" title="passive handshake RTT (SYN→SYN-ACK), median / 95th percentile">RTT med·p95</span><b id="tcph-rtt" class="text-cyan-300">—</b></div>
           </div>
           <div class="h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5" title="handshake success ratio">
@@ -148,27 +151,47 @@
         </section>
 
         <section>
-          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">DNS HEALTH <span class="text-slate-600">lookups</span></h2>
+          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">DNS health <span class="text-slate-600">lookups</span></h2>
           <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs num">
-            <div class="flex justify-between"><span class="text-slate-400">✓ resolved</span><b id="dnsh-ok" class="text-emerald-400">0</b></div>
-            <div class="flex justify-between"><span class="text-slate-400" title="median query→response latency">lookup med</span><b id="dnsh-rtt" class="text-cyan-300">—</b></div>
-            <div class="flex justify-between"><span class="text-slate-400">⛔ NXDOMAIN</span><b id="dnsh-nx" class="text-red-400">0</b></div>
-            <div class="flex justify-between"><span class="text-slate-400">⛔ SERVFAIL</span><b id="dnsh-sf" class="text-rose-400">0</b></div>
-            <div class="flex justify-between col-span-2"><span class="text-slate-400">⚠ timeouts</span><b id="dnsh-to" class="text-amber-400">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400">Resolved</span><b id="dnsh-ok" class="text-emerald-400">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400" title="median query→response latency">Median</span><b id="dnsh-rtt" class="text-cyan-300">—</b></div>
+            <div class="flex justify-between"><span class="text-slate-400">NXDOMAIN</span><b id="dnsh-nx" class="text-red-400">0</b></div>
+            <div class="flex justify-between"><span class="text-slate-400">SERVFAIL</span><b id="dnsh-sf" class="text-rose-400">0</b></div>
+            <div class="flex justify-between col-span-2"><span class="text-slate-400">Timeouts</span><b id="dnsh-to" class="text-amber-400">0</b></div>
           </div>
         </section>
 
         <section>
-          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">TOP TALKERS <span class="text-slate-600">by bytes</span></h2>
+          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">Top talkers <span class="text-slate-600">by bytes</span></h2>
           <div id="talkers-list" class="flex flex-col gap-1 text-xs num"></div>
         </section>
 
         <section class="border-t border-slate-700/60 pt-2.5">
-          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">LEGEND</h2>
+          <h2 class="text-[10px] font-bold tracking-[0.2em] text-slate-400 mb-1.5">Reading the road</h2>
           <div id="legend-list" class="grid grid-cols-1 gap-1 text-[11px] text-slate-300"></div>
         </section>
       </aside>
 
+      <aside id="explorer" hidden class="panel pointer-events-auto" aria-label="Capture packets">
+        <div class="tray-heading"><h2>Capture packets</h2><button id="x-close" aria-label="Close packet list">×</button></div>
+        <div class="filters">
+          <input type="search" id="x-query" aria-label="Search packets" placeholder="IP, port, DNS name, SNI or #id" />
+          <select id="x-proto" aria-label="Protocol"></select>
+          <select id="x-dir" aria-label="Direction">
+            <option value="">Both ways</option><option value="in">Inbound</option><option value="out">Outbound</option>
+          </select>
+        </div>
+        <div id="x-kinds" role="group" aria-label="Packet type">
+          <button data-kind="">All</button><button data-kind="rst">Resets</button><button data-kind="dns">DNS errors</button>
+        </div>
+        <button id="x-flow" hidden title="Return to all conversations">This conversation ×</button>
+        <div class="result-meta">
+          <span id="x-count" role="status"></span><button id="x-reset">Clear</button>
+          <button id="x-save" title="Save all matching packet summaries. Includes addresses and names.">Save JSON</button>
+        </div>
+        <div id="x-results" aria-label="Matching packets"></div>
+        <div class="paging"><button id="x-prev">‹ Prev</button><span id="x-page"></span><button id="x-next">Next ›</button></div>
+      </aside>
       <!-- Detail panel -->
       <aside id="detail-panel" class="pointer-events-auto panel w-80 p-3.5 self-start max-h-full overflow-y-auto hidden shrink-0 ml-auto">
         <div class="flex items-center justify-between mb-2.5">
@@ -182,7 +205,7 @@
     <!-- Bottom: interactive camera/shortcut bar + playback -->
     <footer class="p-3 pt-0 flex flex-col gap-2">
       <div id="control-bar" class="pointer-events-auto inline-flex items-center justify-center flex-wrap gap-x-2 gap-y-1 mx-auto px-3 py-1 rounded-full bg-slate-950/75 backdrop-blur-md border border-slate-700/50 text-[11px] text-slate-400 shadow-lg">
-        <span class="hidden sm:inline text-slate-400">drag orbit · scroll zoom · click vehicle</span>
+        <button class="tool" id="freeze" aria-pressed="false">Ⅱ Freeze</button>
         <span class="hidden sm:inline text-slate-700">|</span>
         <div class="inline-flex items-center gap-1" role="group" aria-label="Camera presets">
           <button data-cam="1" class="cam-btn px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 transition-colors cursor-pointer" title="Overview camera (1)">1 Overview</button>
@@ -219,11 +242,11 @@
   </div>
 
   <!-- Toasts (centered below header — never overlaps side panels) -->
-  <div id="toasts" class="fixed top-[4.5rem] left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-full max-w-md px-3 pointer-events-none"></div>
+  <div role="status" id="toasts" class="fixed top-[4.5rem] left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-full max-w-md px-3 pointer-events-none"></div>
 
   <!-- Live freeze-frame indicator -->
   <button id="frozen-pill" type="button" class="hidden fixed bottom-14 left-1/2 -translate-x-1/2 z-40 panel px-4 py-1.5 text-xs font-bold text-cyan-300 border-cyan-500/50 hover:bg-cyan-500/20 transition-colors pointer-events-auto cursor-pointer shadow-lg">
-    ⏸ ROAD FROZEN — stats keep counting · Click or press Space to resume
+    Road frozen · Resume
   </button>
 
   <script type="module" src="./src/main.js"></script>

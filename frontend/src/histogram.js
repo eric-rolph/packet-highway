@@ -29,7 +29,7 @@ export function computeBuckets(packets, meta, n = 240) {
   const totals = new Float32Array(n);
   const tickRst = new Uint8Array(n);   // bucket contains RSTs
   const tickDns = new Uint8Array(n);   // bucket contains DNS failures
-  const span = meta.duration || 1;
+  const span = (meta.end - meta.start) || meta.duration || 1;
   for (const p of packets) {
     let b = Math.floor(((p.ts - meta.start) / span) * n);
     if (b >= n) b = n - 1;
