@@ -23,12 +23,19 @@ def example_capture():
 
 
 def check_capture(page):
+    page.set_viewport_size({"width": 375, "height": 720})
     page.locator("#tab-pcap").click()
     page.locator("#file-input").set_input_files({
         "name": "example.pcap", "mimeType": "application/octet-stream", "buffer": example_capture(),
     })
     page.wait_for_function("window.__ph.playback.meta?.filename === 'example.pcap'")
     page.locator("#inspect").click()
+    # Check immediately. A normal Playwright click would silently wait for a
+    # notification covering the close button to time out.
+    assert page.locator("#x-close").evaluate("""el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }"""), "The packet list close button is covered"
     page.locator("[data-kind=rst]").click()
     page.locator(".packet").click()
     assert page.evaluate("!__ph.playback.playing && __ph.flows.counts.refused === 1")
@@ -41,6 +48,15 @@ def check_capture(page):
         page.set_viewport_size({"width": width, "height": height})
         for selector in ("header", "#explorer", "#playback-bar", "#control-bar"):
             assert page.locator(selector).evaluate("e => e.scrollWidth <= e.clientWidth + 1"), selector
+
+    page.locator("#x-close").click()
+    scrub = page.locator("#scrub").bounding_box()
+    tip = page.locator("#scrub-tip")
+    for offset in (1, scrub["width"] - 1):
+        page.mouse.move(scrub["x"] + offset, scrub["y"] + scrub["height"] / 2)
+        tip.wait_for(state="visible")
+        box = tip.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= page.viewport_size["width"], box
 
 
 if __name__ == "__main__":

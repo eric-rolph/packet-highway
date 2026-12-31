@@ -284,7 +284,6 @@ function loadTimeline(data) {
   if (m.truncated) ui.toast(`Large capture: showing the first ${m.limit.toLocaleString()} packets.`, 'info');
   restorePosition();
   playback.playing = !playback.atEnd;
-  ui.toast('Select Packets to search this capture or jump to a reset.', 'success');
 }
 
 // Debug/automation handle (read-only access for testing)
