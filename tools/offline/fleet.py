@@ -31,7 +31,9 @@ def capture(page, url, directory):
 
     page.on("pageerror", report)
     page.on("console", lambda msg: report(msg.text) if msg.type == "error" else None)
-    page.goto(url)
+    # Software WebGL can spend the first frames compiling lighting shaders.
+    page.set_default_timeout(90_000)
+    page.goto(url, wait_until="domcontentloaded")
     page.wait_for_function("window.__ph && __ph.traffic.activeCount() > 0")
     if url.startswith("https://"):
         page.wait_for_function("""async () => {
@@ -71,7 +73,7 @@ if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else "packet-highway.html"
     live = target.startswith("https://")
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", args=["--use-angle=swiftshader"])
+        browser = pw.chromium.launch(channel="chrome", args=["--use-angle=swiftshader-webgl"])
         page = browser.new_page(viewport={"width": 1280, "height": 780}, offline=not live,
                                 reduced_motion="reduce")
         requests = []
