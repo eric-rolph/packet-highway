@@ -9,8 +9,8 @@ const declarations = `
 `;
 
 const maps = `
-  uniform sampler2D componentsMap, surfacesMap, spanMap, freightMap;
-  uniform bool componentsReady, surfacesReady, spanReady, freightReady;
+  uniform sampler2D componentsMap, surfacesMap, spanMap, freightMap, riderMap;
+  uniform bool componentsReady, surfacesReady, spanReady, freightReady, riderReady;
   uniform float wheelStyle;
   ${Object.entries(PANEL)
     .map(([name, id]) => `const int ${name.toUpperCase()} = ${id};`)
@@ -46,6 +46,33 @@ const panelShader = `
       ? texture2D(componentsMap,vec2(.125+.25*wheelStyle,.126)-uv*.124).rgb : vec3(.071);
     roughnessFactor = .49;
     emission = .34;
+  } else if (part == CARTGLASS) {
+    float v = (1.916-y)/.801;
+    diffuseColor.rgb = interior(vec2(.5+vLocal.x/1.32,v),vec2(.517+z*.39,v),x>.61);
+  } else if (part == HELMET && riderReady) {
+    float azimuth = atan(vLocal.x,z-.158);
+    vec2 helmet = vec2(.5+azimuth*.321,(2.107-y)/.422);
+    diffuseColor.rgb = texture2D(riderMap,vec2(.513,.003)+clamp(helmet,0.,1.)*vec2(.474,.476)).rgb;
+    float visor = smoothstep(.13,.22,helmet.y)*(1.-smoothstep(.56,.66,helmet.y))*smoothstep(.095,.205,z);
+    roughnessFactor = mix(.31,.098,visor);
+    emission = .25;
+  } else if (part == LEATHERS && riderReady) {
+    vec2 jacket = vec2(.5+vLocal.x*1.39,(1.795-y)/.694);
+    if (x>.29 || y<1.12) jacket = vec2(.19+.12*sin(z*12.),fract(y*1.62));
+    diffuseColor.rgb = texture2D(riderMap,.012+clamp(jacket,0.,1.)*.476).rgb;
+    roughnessFactor = .54;
+    emission = .27;
+  } else if (part == ENGINE && riderReady) {
+    vec2 motor = vec2(.5+(z+.072)/.822,(.95-y)/.62);
+    diffuseColor.rgb = texture2D(riderMap,.506+clamp(motor,0.,1.)*.488).rgb;
+    roughnessFactor = .395;
+    emission = .28;
+  } else if (part == FAIRING && riderReady) {
+    vec2 cowl = vec2((z-.039)/.774,(1.28-y)/.928);
+    float weight = smoothstep(-.012,.05,min(cowl.x,1.-cowl.x))*smoothstep(.16,.322,x);
+    vec3 panel = texture2D(riderMap,vec2(.007,.507)+clamp(cowl,0.,1.)*.486).rgb;
+    diffuseColor.rgb = mix(diffuseColor.rgb,enamel(diffuseColor.rgb,panel),weight);
+    if (y<.55) diffuseColor.rgb *= .25+.75*smoothstep(.48,.5,y+.08*z);
   } else if (part == VENTS && surfacesReady) {
     diffuseColor.rgb = texture2D(surfacesMap,vec2(.07,.764)+uv*vec2(.55,.21)).rgb;
   } else if (part == TREAD && surfacesReady) {
@@ -54,10 +81,10 @@ const panelShader = `
     bool front = part == HEAD;
     vec2 addr = vec2(front ? .486 : .992,front ? .285 : .271) + vec2(-.477,.191)*uv;
     vec3 lens = texture2D(componentsMap,addr).rgb;
-    float projector = front ? 1.-smoothstep(.046,.094,length((uv-vec2(.682,.486))*vec2(1.,.56))) : 0.;
+    float projector = front ? 1.-smoothstep(.038,.072,length((uv-vec2(.682,.486))*vec2(1.,.56))) : 0.;
     diffuseColor.rgb = lens + projector*vec3(.68,.81,1.);
-    roughnessFactor = .15;
-    emission = front ? .44 + 2.9*smoothstep(.47,.92,lens.b)+projector*4. : .72+2.7*lens.r;
+    roughnessFactor = .213;
+    emission = front ? .44 + 2.9*smoothstep(.47,.92,lens.b)+projector*2. : .72+2.7*lens.r;
   } else if ((part == GRILLE || part == RADIATOR) && componentsReady) {
     vec2 addr = part == GRILLE ? vec2(.005,.516)+uv*vec2(.49,.221) : vec2(.505,.503)+uv*vec2(.49,.238);
     diffuseColor.rgb = texture2D(componentsMap,addr).rgb;
@@ -165,13 +192,16 @@ const reflectionShader = `
     vec3 ray = inverseTransformDirection(reflect(-eye,normal),viewMatrix);
     vec2 skyUV = vec2(atan(ray.z,ray.x)*RECIPROCAL_PI2+.5,.5-asin(clamp(ray.y,-1.,1.))*RECIPROCAL_PI);
     vec3 sky = texture2D(spanMap,skyUV,roughnessFactor*3.).rgb;
-    sky *= 1.7+pow(max(sky.r,sky.b),4.)*4.;
+    sky *= 1.26+pow(max(sky.r,sky.b),4.)*2.1;
     float fresnel = pow(1.-clamp(dot(eye,normal),0.,1.),4.);
     float chrome = smoothstep(.28,.57,diffuseColor.g)*(1.-smoothstep(.19,.21,roughnessFactor));
-    float strength = max(mirror,chrome*.72)+.089+glass*.153;
+    float strength = max(mirror,chrome*.56)+.066+glass*.167;
     outgoingLight *= 1.-.48*max(mirror,chrome);
-    outgoingLight += sky * gloss * mix(strength,.91,fresnel);
+    outgoingLight += sky * gloss * mix(strength,.72,fresnel);
   }
+  // Apply a soft shoulder to reflections before adding the actual lamps.
+  float peak = max(outgoingLight.r,max(outgoingLight.g,outgoingLight.b));
+  outgoingLight *= .87/(1.+max(peak-.43,0.)*.91);
   outgoingLight += diffuseColor.rgb*emission;
   outgoingLight *= .47+.53*smoothstep(.025,.79,y);
   outgoingLight *= mix(.32,1.,vFinish.z);
@@ -180,10 +210,10 @@ const reflectionShader = `
 
 export function vehicleMaterial(type = 'sedan', distant = false) {
   const textures = vehicleTextures();
-  const options = { vertexColors: true, metalness: 0.265, envMapIntensity: 0.19 };
+  const options = { vertexColors: true, metalness: 0.22, envMapIntensity: 0.145 };
   const mat = distant
     ? new THREE.MeshStandardMaterial(options)
-    : new THREE.MeshPhysicalMaterial({ ...options, clearcoat: 0.54, clearcoatRoughness: 0.22 });
+    : new THREE.MeshPhysicalMaterial({ ...options, clearcoat: 0.36, clearcoatRoughness: 0.262 });
   const wheelStyle = ['van', 'truck', 'convoy', 'cart'].includes(type)
     ? 1
     : type === 'motorcycle'

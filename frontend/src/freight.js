@@ -1,4 +1,4 @@
-import { PANEL, PAINT, SHADE, TRIM, STEEL, CHROME, AMBER, RED, SIDES, join } from './coachwork.js';
+import { PANEL, PAINT, SHADE, TRIM, STEEL, CHROME, AMBER, SIDES, join } from './coachwork.js';
 
 // The tractors and vans share the front lighting and mirror assemblies.
 function nose(m, f, w, van) {
@@ -223,7 +223,7 @@ function freightBox(m, start, end, rear, front) {
 }
 
 export function hauler(m, f, train) {
-  const { block, rod, axle, disc } = m;
+  const { block, rod, axle } = m;
   const rear = -f,
     cab = f - 2.72;
   tractor(m, f);
@@ -238,6 +238,12 @@ export function hauler(m, f, train) {
     if (train) tanker(m, start, end, a, b);
     else freightBox(m, start, end, a, b);
     axle(start + 0.691, 0.469, 1.19, a);
+    for (const s of SIDES) {
+      // Mudguards and spring hangers follow the rigid axle group.
+      block(TRIM, s * 1.039, 0.963, start + 0.69, 0.362, 0.073, 1.164, a);
+      block(TRIM, s * 1.039, 0.626, start + 0.116, 0.346, 0.684, 0.052, a);
+      block(STEEL, s * 1.045, 0.781, start + 1.263, 0.244, 0.421, 0.044, a);
+    }
     if (!train) axle(start + 1.722, 0.469, 1.19, a);
   }
   if (train) {
@@ -261,7 +267,16 @@ export function hauler(m, f, train) {
   );
   for (const s of SIDES) {
     block(TRIM, s * 0.658, 0.489, rear + 0.075, 0.088, 0.445, 0.144, rear);
-    for (const x of [0.652, 0.858, 1.064])
-      disc(x === 0.652 ? AMBER : RED, s * x, 0.725, rear - 0.058, 0.081, 0.049, 'z', rear);
+    m.panel(
+      PANEL.tail,
+      s,
+      [
+        [0.494, 0.718, rear - 0.054, 0.089],
+        [0.811, 0.718, rear - 0.062, 0.106],
+        [1.146, 0.718, rear - 0.052, 0.095],
+      ],
+      rear,
+    );
+    block(AMBER, s * 0.419, 0.724, rear - 0.061, 0.083, 0.118, 0.039, rear);
   }
 }

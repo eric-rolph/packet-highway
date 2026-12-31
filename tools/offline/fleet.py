@@ -33,6 +33,13 @@ def capture(page, url, directory):
     page.on("console", lambda msg: report(msg.text) if msg.type == "error" else None)
     page.goto(url)
     page.wait_for_function("window.__ph && __ph.traffic.activeCount() > 0")
+    if url.startswith("https://"):
+        page.wait_for_function("""async () => {
+            const {vehicleTextures} = await import('./src/vehicleTextures.js');
+            const maps = vehicleTextures();
+            return ['span','components','surfaces','rider','freight'].every(id =>
+                maps[id+'Ready'].value && maps[id+'Map'].value.image.naturalWidth > 0);
+        }""")
     assert not errors, errors
     page.keyboard.press("Space")
     page.screenshot(path=directory / "overview.png")
@@ -64,7 +71,7 @@ if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else "packet-highway.html"
     live = target.startswith("https://")
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", args=["--enable-unsafe-swiftshader"] if not live else [])
+        browser = pw.chromium.launch(channel="chrome", args=["--use-angle=swiftshader"])
         page = browser.new_page(viewport={"width": 1280, "height": 780}, offline=not live,
                                 reduced_motion="reduce")
         requests = []

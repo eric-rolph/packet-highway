@@ -6,6 +6,7 @@ const sources = {
   components: './textures/components.webp',
   freight: './textures/freight.webp',
   surfaces: './textures/surfaces.webp',
+  rider: './textures/rider.webp',
   span: './textures/span.webp',
 };
 

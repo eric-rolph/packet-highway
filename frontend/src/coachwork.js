@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Linear tint weight, roughness and emitted light follow the sRGB base color.
-export const PAINT = [0xffffff, 1, 0.235, 0.075];
+export const PAINT = [0xffffff, 1, 0.265, 0.042];
 export const SHADE = [0x8d9ba8, 1, 0.34, 0.045];
 export const GLASS = [0x0c1a2b, 0, 0.095, 0.08];
 export const RUBBER = [0x151721, 0, 0.83, 0];
@@ -27,6 +27,11 @@ export const PANEL = {
   plate: -18,
   vents: -19,
   rotor: -20,
+  helmet: -21,
+  leathers: -22,
+  engine: -23,
+  fairing: -24,
+  cartGlass: -25,
 };
 export const SIDES = [-1, 1];
 
@@ -122,7 +127,10 @@ export function workshop(distant) {
       uv = [],
       indices = [];
     rows.forEach(([x, y, z, h], i) => {
-      const u = i / (rows.length - 1);
+      const u =
+        tag === PANEL.grille || tag === PANEL.radiator
+          ? (x - rows[0][0]) / (rows.at(-1)[0] - rows[0][0])
+          : i / (rows.length - 1);
       positions.push(side * x, y + h, z, side * x, y - h, z);
       uv.push(u, 0, u, 1);
       const j = 2 * i;
@@ -145,16 +153,16 @@ export function workshop(distant) {
       const dx = Math.sign(x) * Math.min(0.065, Math.abs(x) * 0.18);
       backing.push(
         side * x,
-        y + h + 0.009,
+        y + h + 0.004,
         z + depth * 0.002,
         side * x,
-        y - h - 0.009,
+        y - h - 0.004,
         z + depth * 0.002,
         side * (x - dx),
-        y + h + 0.024,
+        y + h * 0.68,
         z + depth * 0.121,
         side * (x - dx),
-        y - h - 0.024,
+        y - h * 0.68,
         z + depth * 0.121,
       );
     }
@@ -191,25 +199,27 @@ export function workshop(distant) {
       add(blade.translate(x, 0.308, z), RUBBER, z, { tag: PANEL.rotor, x, z });
     }
   }
-  function oval(f, x, y, z, rx, ry, rz, anchor = z) {
+  function oval(f, x, y, z, rx, ry, rz, anchor = z, tag) {
     if (distant && Math.max(rx, ry, rz) < 0.145 && !f[3]) return;
     add(
       new THREE.SphereGeometry(1, distant ? 6 : 16, distant ? 4 : 10).scale(rx, ry, rz).translate(x, y, z),
       f,
       anchor,
+      { tag },
     );
   }
   function block(f, x, y, z, w, h, d, anchor = z) {
     if (distant && !f[3] && Math.max(w, h, d) < 0.65) return;
     add(new THREE.BoxGeometry(w, h, d).translate(x, y, z), f, anchor);
   }
-  function pipe(f, r, points, anchor, segments = points.length - 1) {
+  function pipe(f, r, points, anchor, segments = points.length - 1, tag) {
     if (distant && r < 0.075 && f[3] < 1) return;
     const path = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
     add(
       new THREE.TubeGeometry(path, distant ? points.length - 1 : segments, r, distant ? 4 : 6, false),
       f,
       anchor,
+      { tag },
     );
   }
   function rod(f, r, a, b, anchor) {
@@ -237,7 +247,7 @@ export function workshop(distant) {
       return;
     }
     const half = width / 2;
-    if (x) disc(RUBBER, x - Math.sign(x) * 0.022, r, z, r * 1.024, width * 0.93, 'x', anchor);
+    if (x) disc(RUBBER, x - Math.sign(x) * 0.022, r, z, r * 1.056, width * 0.99, 'x', anchor);
     const profile = [
       [0.59, -1],
       [0.83, -0.97],
@@ -267,11 +277,11 @@ export function workshop(distant) {
       wheel(s * (track - width / 2), z, r, width, anchor);
       if (!arch || distant) continue;
       const path = [];
-      for (let j = 0; j <= 12; j++) {
-        const a = -0.19 + (j * (Math.PI + 0.38)) / 12;
-        path.push([s * (track - 0.018), r + (r + 0.038) * Math.sin(a), z + (r + 0.038) * Math.cos(a)]);
+      for (let j = 0; j <= 22; j++) {
+        const a = -0.19 + (j * (Math.PI + 0.38)) / 22;
+        path.push([s * (track - 0.018), r + (r + 0.039) * Math.sin(a), z + (r + 0.039) * Math.cos(a)]);
       }
-      pipe(RUBBER, 0.024, path, anchor);
+      pipe(RUBBER, 0.031, path, anchor);
     }
   }
   return {
