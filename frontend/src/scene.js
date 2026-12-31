@@ -9,6 +9,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { addHarbor } from './harbor.js';
 import { HALF_LEN } from './config.js';
@@ -91,6 +93,14 @@ export function createScene(canvas, { onCameraMode } = {}) {
     new THREE.Vector2(window.innerWidth, window.innerHeight), 0.55, 0.45, 0.85);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
+  // Resolve subpixel trim and bridge cables after tone mapping.
+  const fxaa = new ShaderPass(FXAAShader);
+  composer.addPass(fxaa);
+  function updateResolution() {
+    const ratio = renderer.getPixelRatio();
+    fxaa.uniforms.resolution.value.set(1 / (window.innerWidth * ratio), 1 / (window.innerHeight * ratio));
+  }
+  updateResolution();
 
   // smooth camera-preset tweens + chase cam + auto-orbit; drag cancels all
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -197,6 +207,7 @@ export function createScene(canvas, { onCameraMode } = {}) {
     renderer.setSize(window.innerWidth, window.innerHeight);
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(window.innerWidth, window.innerHeight);
+    updateResolution();
   });
 
   return { renderer, scene, camera, controls, composer, setPreset, setChase, setOrbit, update };

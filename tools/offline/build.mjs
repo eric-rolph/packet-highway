@@ -16,7 +16,13 @@ const result = await build({
 });
 const licenses = ['LICENSE', 'tools/offline/node_modules/three/LICENSE',
   'tools/offline/node_modules/tailwindcss/LICENSE'].map(read).join('\n');
-const js = result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+const js = result.outputFiles[0].text
+  .replace(/\.\/textures\/[\w-]+\.webp/g, file =>
+    'data:image/webp;base64,' + readFileSync(resolve(root, 'frontend', file)).toString('base64'))
+  .replace(/<\/script/gi, '<\\/script');
+if (!js.includes('data:image/webp;base64,') || js.includes('./textures/')) {
+  throw new Error('Failed to inline vehicle texture maps');
+}
 const html = read('frontend/index.html')
   .replace('<html ', '<html data-standalone ')
   .replace(/<script src="https:\/\/cdn\.jsdelivr[\s\S]*?<\/script>\s*<script type="importmap">[\s\S]*?<\/script>/,

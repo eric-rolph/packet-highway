@@ -1,8 +1,8 @@
-import { PAINT, SHADE, GLASS, RUBBER, TRIM, STEEL, CHROME, LED, AMBER, RED, SIDES, join } from './coachwork.js';
+import { PANEL, PAINT, SHADE, TRIM, STEEL, CHROME, AMBER, RED, SIDES, join } from './coachwork.js';
 
 // The tractors and vans share the front lighting and mirror assemblies.
 function nose(m, f, w, van) {
-  const { block, oval, pipe, rod, body } = m;
+  const { block, oval, rod, body } = m;
   const h = van ? 0.88 : 1.04;
   const y = van ? 1.5 : 1.88;
   const grille = van ? 0.47 : 0.66;
@@ -15,39 +15,50 @@ function nose(m, f, w, van) {
     ],
     f,
   );
-  for (let i = 0; i < (van ? 3 : 5); i++) {
-    const level = h - 0.085 - i * 0.106;
-    rod(
-      i === 0 ? CHROME : STEEL,
-      0.017,
-      [-grille + 0.045, level, f + 0.046],
-      [grille - 0.045, level, f + 0.046],
-      f,
-    );
-  }
-  oval(CHROME, 0, h - 0.14, f + 0.065, 0.095, 0.082, 0.023, f);
-  block(TRIM, 0, 0.395, f + 0.01, 0.6, 0.16, 0.08, f);
-  block(CHROME, 0, 0.4, f + 0.058, 0.49, 0.113, 0.012, f);
+  const mid = (h + 0.423) / 2,
+    height = (h - 0.42) / 2;
+  m.panel(
+    PANEL.radiator,
+    1,
+    [
+      [-grille, mid, f + 0.025, height * 0.78],
+      [-grille * 0.83, mid, f + 0.048, height],
+      [0, mid, f + 0.059, height],
+      [grille * 0.83, mid, f + 0.048, height],
+      [grille, mid, f + 0.025, height * 0.78],
+    ],
+    f,
+  );
   for (const s of SIDES) {
-    const x = s * w,
-      lamp = s * (w - 0.3);
-    oval(TRIM, lamp, h - 0.05, f - 0.048, 0.259, 0.145, 0.108, f);
-    pipe(
-      LED,
-      0.027,
+    const x = s * w;
+    m.panel(
+      PANEL.head,
+      s,
       [
-        [lamp - s * 0.177, h, f + 0.03],
-        [lamp + s * 0.11, h + 0.018, f + 0.042],
-        [x - s * 0.095, h + 0.065, f - 0.09],
-        [x - s * 0.04, h + 0.12, f - 0.26],
+        [grille - 0.017, h - 0.075, f + 0.043, 0.078],
+        [grille + 0.099, h - 0.074, f + 0.042, 0.12],
+        [w - 0.24, h - 0.061, f + 0.017, 0.127],
+        [w - 0.103, h - 0.036, f - 0.026, 0.112],
+        [w - 0.032, h + 0.009, f - 0.126, 0.068],
+        [w - 0.013, h + 0.042, f - 0.306, 0.012],
       ],
       f,
-      7,
     );
-    oval(LED, lamp, h - 0.058, f + 0.048, 0.096, 0.049, 0.021, f);
-    rod(AMBER, 0.025, [x - s * 0.048, h + 0.08, f - 0.26], [x - s * 0.022, h + 0.09, f - 0.4], f);
-    rod(TRIM, 0.045, [x - s * 0.1, y - 0.19, f - 0.96], [x + s * 0.15, y - 0.04, f - 0.85], f);
-    oval(TRIM, x + s * 0.135, y, f - 0.85, 0.114, van ? 0.139 : 0.254, 0.121, f);
+    rod(TRIM, 0.033, [x - s * 0.1, y - 0.19, f - 0.96], [x + s * 0.15, y - 0.04, f - 0.85], f);
+    const mx = x + s * 0.123,
+      mh = van ? 0.128 : 0.226;
+    body(
+      TRIM,
+      [
+        [f - 0.947, 0.096, y - mh, y + mh, 0, mx],
+        [f - 0.857, 0.115, y - mh, y + mh, 0, mx],
+        [f - 0.776, 0.096, y - mh * 0.87, y + mh * 0.84, 0, mx],
+        [f - 0.743, 0.058, y - mh * 0.64, y + mh * 0.66, 0, mx],
+      ],
+      f,
+      0.47,
+    );
+    rod(CHROME, 0.009, [mx - 0.07, y - 0.035, f - 0.736], [mx + 0.07, y - 0.035, f - 0.736], f);
     oval(STEEL, x + s * 0.135, y, f - 0.945, 0.088, van ? 0.1 : 0.202, 0.03, f);
     block(TRIM, x * 0.983, 1.035, f - 1.87, 0.056, 0.055, 0.21, f);
   }
@@ -56,7 +67,7 @@ function nose(m, f, w, van) {
 // Long wheelbase panel van. The roof flows straight into a raked windscreen,
 // and the load bay extends between the front door and the rear wheel.
 export function deliveryVan(m, f) {
-  const { body, pipe, block, rod, axle } = m;
+  const { body, rod, axle } = m;
   const b = -f,
     stretch = join(0, b, f);
   m.cab(
@@ -89,50 +100,17 @@ export function deliveryVan(m, f) {
   );
   for (const s of SIDES) {
     const x = s * 1.009;
-    // Recessed rear door glass, rubber gasket and vertical combination lamps.
-    body(
-      GLASS,
-      [
-        [b - 0.023, 0.323, 1.31, 1.932, 0, s * 0.39],
-        [b + 0.021, 0.369, 1.25, 1.99, 0.01, s * 0.39],
-        [b + 0.1, 0.36, 1.24, 1.92, 0, s * 0.39],
-      ],
-      b,
-      0.36,
-      16,
-    );
-    pipe(
-      RED,
-      0.037,
-      [
-        [s * 0.817, 0.665, b + 0.009],
-        [s * 0.863, 1.08, b + 0.025],
-        [s * 0.825, 1.69, b + 0.029],
-        [s * 0.729, 1.957, b + 0.029],
-      ],
-      b,
-      8,
-    );
-    rod(LED, 0.024, [s * 0.84, 1.04, b - 0.019], [s * 0.86, 1.17, b - 0.017], b);
-    rod(TRIM, 0.028, [s * 0.81, 0.395, b - 0.06], [s * 0.6, 0.395, b - 0.06], b);
     rod(TRIM, 0.027, [x, 0.55, b + 0.45], [x, 0.55, f - 0.54], stretch);
-    rod(SHADE, 0.031, [x, 1.2, b + 0.32], [x, 1.2, f - 2.074], stretch);
-    rod(TRIM, 0.018, [x, 1.087, b + 0.38], [x, 1.087, f - 2.26], stretch);
     for (const a of [0.21, 0.53])
       rod(SHADE, 0.022, [s * a, 2.272, b + 0.49], [s * a, 2.272, f - 1.95], stretch);
   }
-  block(TRIM, 0, 1.204, b - 0.018, 0.023, 1.67, 0.032, b);
-  block(RED, 0, 2.029, b + 0.008, 0.48, 0.049, 0.07, b);
-  block(TRIM, 0, 0.825, b - 0.026, 0.623, 0.205, 0.052, b);
-  block(CHROME, 0, 0.831, b - 0.056, 0.49, 0.134, 0.014, b);
-  block(TRIM, 0.18, 1.097, b - 0.042, 0.223, 0.06, 0.07, b);
   axle(b + 0.853, 0.422, 1.094, b, true);
   axle(f - 0.859, 0.422, 1.094, f, true);
   nose(m, f, 1.027, true);
 }
 
 function tractor(m, f) {
-  const { body, rod, oval, axle, block } = m;
+  const { body, oval, axle, block } = m;
   m.cab(
     [
       [f - 2.61, 0.93, 0.5, 2.26, 0.077],
@@ -190,7 +168,8 @@ function tanker(m, start, end, a, b) {
     ],
     stretch,
     1,
-    24,
+    48,
+    PANEL.tank,
   );
   for (const [z, anchor] of [
     [start + 0.55, a],
@@ -233,16 +212,12 @@ function freightBox(m, start, end, rear, front) {
     ],
     stretch,
     0.356,
-    24,
+    32,
+    PANEL.trailer,
   );
   for (const s of SIDES) {
     for (const y of [1.09, 1.28, 2.69, 2.78])
       rod(y > 2.6 ? SHADE : STEEL, 0.026, [s * 1.154, y, start + 0.14], [s * 1.154, y, end - 0.16], stretch);
-    block(STEEL, s * 0.493, 2.027, start - 0.017, 0.959, 1.91, 0.048, rear);
-    rod(CHROME, 0.029, [s * 0.379, 1.076, start - 0.075], [s * 0.379, 2.977, start - 0.075], rear);
-    block(TRIM, s * 0.515, 1.41, start - 0.096, 0.339, 0.069, 0.053, rear);
-    for (const y of [1.265, 2.55]) block(CHROME, s * 0.943, y, start - 0.055, 0.26, 0.092, 0.054, rear);
-    block(RED, s * 0.951, 2.964, start - 0.021, 0.168, 0.096, 0.059, rear);
     block(AMBER, s * 1.199, 1.001, end - 0.316, 0.035, 0.081, 0.163, front);
   }
 }
@@ -266,8 +241,6 @@ export function hauler(m, f, train) {
     if (!train) axle(start + 1.722, 0.469, 1.19, a);
   }
   if (train) {
-    disc(STEEL, 0, 1.952, rear + 0.116, 0.401, 0.069, 'z', rear);
-    disc(SHADE, 0, 1.953, rear + 0.07, 0.343, 0.052, 'z', rear);
     for (const x of [0.522, 0.884]) rod(CHROME, 0.032, [x, 0.798, rear + 0.05], [x, 2.932, rear + 0.05], rear);
     for (const y of [1.35, 2.48]) {
       rod(STEEL, 0.031, [0.884, y, rear + 0.05], [0.884, y, rear + 0.54], rear);
@@ -277,7 +250,15 @@ export function hauler(m, f, train) {
   }
   block(TRIM, 0, 0.72, rear + 0.041, 2.39, 0.31, 0.16, rear);
   block(STEEL, 0, 0.328, rear + 0.035, 2.25, 0.11, 0.14, rear);
-  block(CHROME, 0, 0.675, rear - 0.049, 0.493, 0.137, 0.025, rear);
+  m.panel(
+    PANEL.plate,
+    1,
+    [
+      [-0.23, 0.675, rear - 0.049, 0.066],
+      [0.23, 0.675, rear - 0.049, 0.066],
+    ],
+    rear,
+  );
   for (const s of SIDES) {
     block(TRIM, s * 0.658, 0.489, rear + 0.075, 0.088, 0.445, 0.144, rear);
     for (const x of [0.652, 0.858, 1.064])

@@ -48,12 +48,16 @@ function contactLights(body, type, spec) {
       void main() {
         float x = abs(road.x), front = road.y-road.z, back = -road.y-road.z;
         vec2 offset = max(vec2(x-halfWidth,abs(road.y)-road.z+.22),0.);
-        float shadow = .87*(1.-smoothstep(0.,.77,length(offset)));
+        float shadow = .64*(1.-smoothstep(0.,.52,length(offset)));
+        shadow += .31*(1.-smoothstep(.0,1.2,length(offset)));
         float dx = abs(x-halfWidth*.61);
         float beam = smoothstep(-.2,.27,front)*(1.-smoothstep(.0,6.85,front));
         beam *= 1.-smoothstep(.0,.64+max(front,0.)*.35,dx);
-        float tail = 1.-smoothstep(0.,1.,length(vec2(dx/.7,back*.45)));
-        gl_FragColor = vec4(light*(vec3(.095,.18,.28)*beam + vec3(.18,.009,.007)*tail),shadow);
+        float tail = (1.-smoothstep(.0,1.,length(vec2(dx/.42,back*.39)))) * smoothstep(-.52,.41,back);
+        float grit = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))));
+        tail *= .42+.58*grit;
+        beam *= .73+.27*grit;
+        gl_FragColor = vec4(light*(vec3(.095,.18,.28)*beam + vec3(.155,.007,.004)*tail),shadow);
       }`,
   });
   const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(), material, spec.cap);
@@ -91,7 +95,7 @@ export class VehiclePool {
     this.cap = spec.cap;
     this.hasBeacon = type === 'police' || type === 'signal';
 
-    this.mesh = new THREE.InstancedMesh(buildVehicle(type), vehicleMaterial(), this.cap);
+    this.mesh = new THREE.InstancedMesh(buildVehicle(type), vehicleMaterial(type), this.cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     this.mesh.userData.pool = this;
@@ -104,7 +108,7 @@ export class VehiclePool {
     // Keep stable slot IDs on the pick mesh. Compact only the two render
     // batches, so orbiting across a detail boundary never changes selection.
     this.near = renderBatch(this.mesh.geometry, this.mesh.material, this.cap);
-    this.far = renderBatch(buildVehicle(type, true), this.mesh.material, this.cap);
+    this.far = renderBatch(buildVehicle(type, true), vehicleMaterial(type, true), this.cap);
     scene.add(this.near, this.far);
 
     this.contact = contactLights(this.mesh, type, spec);
@@ -347,18 +351,6 @@ export class LabelPool {
   }
 }
 
-// A broken-down car pulled onto the shoulder, hazards blinking — the road
-// metaphor for "this connection/lookup failed here". Tilted and angled so it
-// reads as a wreck, not traffic; the whole body takes the failure tint.
-function buildWreck() {
-  const g = buildVehicle('sedan');
-  g.rotateZ(0.15);   // sagging onto the shoulder
-  g.rotateY(0.55);   // pulled over at an angle
-  g.scale(1.4, 1.4, 1.4);
-  g.translate(0, .18, 0);
-  return g;
-}
-
 /**
  * Roadside breakdowns for failed TCP handshakes / DNS lookups: amber =
  * unanswered, red = refused/NXDOMAIN. Clickable like vehicles — exposes the
@@ -368,7 +360,7 @@ export class FlarePool {
   constructor(scene, cap = 64) {
     this.type = 'flare';
     this.cap = cap;
-    const geo = buildWreck();
+    const geo = buildVehicle('sedan');
     this.mat = vehicleMaterial();
     this.mat.transparent = true;
     this.mesh = new THREE.InstancedMesh(geo, this.mat, cap);
@@ -442,9 +434,10 @@ export class FlarePool {
       const fade = age > this.ttl - 2 ? (this.ttl - age) / 2 : 1;
       const ramp = rec.replay ? 1 : Math.min(age / 0.3, 1);
       const s = ramp * (2 - ramp) * fade * rec.boost;
-      _dummy.position.set(rec.x, 0, rec.z);
-      _dummy.rotation.set(0, 0, 0);
-      _dummy.scale.set(s, s, s);
+      // Pose the wreck via the instance to keep its local panel coordinates intact.
+      _dummy.position.set(rec.x, .18*s, rec.z);
+      _dummy.rotation.set(0, .55, .15);
+      _dummy.scale.setScalar(1.4*s);
       _dummy.updateMatrix();
       this.mesh.setMatrixAt(rec.idx, _dummy.matrix);
     }
