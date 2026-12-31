@@ -117,7 +117,7 @@ Separate lanes carry web, DNS, management, infrastructure, file transfer, other 
 | TCP control packets | Flag-colored cars: amber opens (SYN), green accepts (SYN-ACK), purple closes (FIN), red resets (RST) |
 | Other UDP, such as DHCP, NTP, SNMP and syslog | **Drones**: connectionless, so they never touch the road |
 | ARP and other link-layer traffic | Maintenance carts |
-| A burst of packets | A **convoy**: one long hauler for many packets. Click it for the breakdown. |
+| A burst of packets | A **convoy** of linked tankers carries many packets. Click it for the breakdown. |
 
 ### Spacing is timing
 
@@ -203,7 +203,7 @@ FastAPI and Scapy run the server. The page is plain Three.js in ES modules, with
 | Capture parser and synthetic traffic when there is no server | `frontend/src/browser_engine.js` |
 | Protocols, lanes, colors and vehicle rules. The legend is generated from this file. | `frontend/src/config.js` |
 | Bridge deck, signs, waterfront, lighting and cameras | `frontend/src/bridge.js`, `highway.js`, `harbor.js`, `scene.js` |
-| Vehicle models, paint and lighting | `frontend/src/fleet.js` |
+| Vehicle models, paint and lighting | `frontend/src/fleet.js`, `freight.js`, `coachwork.js`, `vehicleMaterial.js` |
 | Lane scheduling, convoys, breakdowns and vehicle pools | `frontend/src/traffic.js`, `vehicles.js` |
 | TCP and DNS health | `frontend/src/flows.js`, `dns.js` |
 | Packet search, conversation filters and JSON export | `frontend/src/explorer.js` |
@@ -213,7 +213,7 @@ FastAPI and Scapy run the server. The page is plain Three.js in ES modules, with
 
 The sample capture is built from real Scapy packets and then parsed again, so it also tests the parser from end to end.
 
-Vehicles are GPU-instanced, and new ones reuse the slots of those that left. The cab and wheels keep their proportions as the cargo section grows with packet size.
+Vehicles are GPU-instanced, and new ones reuse the slots of those that left. The cab and wheels keep their proportions as the cargo section grows with packet size. Wheel rotation follows distance traveled, so pausing or seeking a capture also moves the wheels to that instant. Distant traffic uses simpler models.
 
 The [`mesh/`](mesh/README.md) folder is a separate project: a Rust core and React Native bridge for a peer-to-peer mesh messenger.
 

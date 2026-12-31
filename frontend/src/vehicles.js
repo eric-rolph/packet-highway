@@ -1,6 +1,6 @@
 // Vehicle meshes & object pooling.
 //
-// Vehicle bodies and their pools of light use two draws per type.
+// Each type has two levels of detail and one shared contact-light layer.
 // The instance slots ARE the object pool: spawn() pops a free slot
 // index and writes its matrix; release() zero-scales it and returns the index
 // to the free list. Nothing is allocated per packet.
@@ -10,7 +10,8 @@
 // spawn time that sphere is degenerate and every click-ray misses. We assign
 // a fixed sphere covering the whole highway instead.
 import * as THREE from 'three';
-import { buildVehicle, vehicleMaterial } from './fleet.js';
+import { buildVehicle } from './fleet.js';
+import { vehicleMaterial } from './vehicleMaterial.js';
 import { HALF_LEN, TYPE_SPECS } from './config.js';
 
 const _dummy = new THREE.Object3D();
@@ -71,6 +72,18 @@ function parkMatrix() {
   return _dummy.matrix;
 }
 
+function renderBatch(geometry, material, cap) {
+  const batch = new THREE.InstancedMesh(geometry, material, cap);
+  batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  batch.setColorAt(0, _color);
+  batch.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  batch.frustumCulled = false;
+  batch.count = 0;
+  return batch;
+}
+
+const bounds = new THREE.Sphere();
+
 export class VehiclePool {
   constructor(scene, type) {
     const spec = TYPE_SPECS[type];
@@ -88,7 +101,11 @@ export class VehiclePool {
       this.mesh.setMatrixAt(i, parkMatrix());
       this.mesh.setColorAt(i, _color.set(0xffffff));
     }
-    scene.add(this.mesh);
+    // Keep stable slot IDs on the pick mesh. Compact only the two render
+    // batches, so orbiting across a detail boundary never changes selection.
+    this.near = renderBatch(this.mesh.geometry, this.mesh.material, this.cap);
+    this.far = renderBatch(buildVehicle(type, true), this.mesh.material, this.cap);
+    scene.add(this.near, this.far);
 
     this.contact = contactLights(this.mesh, type, spec);
     scene.add(this.contact);
@@ -96,7 +113,7 @@ export class VehiclePool {
     this.beacons = null;
     if (this.hasBeacon) {
       this.beaconMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 1 });
-      this.beacons = new THREE.InstancedMesh(new THREE.BoxGeometry(1.28, .18, .32), this.beaconMat, this.cap);
+      this.beacons = new THREE.InstancedMesh(new THREE.BoxGeometry(1.21, .143, .283), this.beaconMat, this.cap);
       this.beacons.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.beacons.frustumCulled = false;
       this.beacons.raycast = () => {};            // clicks go to the car body
@@ -163,6 +180,23 @@ export class VehiclePool {
     this.free.push(idx);
   }
 
+  prepareView(camera, frustum) {
+    this.near.count = this.far.count = 0;
+    for (const rec of this.active.values()) {
+      bounds.center.set(rec.x, rec.yBase + 1, rec.z);
+      bounds.radius = rec.len / 2 + 1.65;
+      if (!frustum.intersectsSphere(bounds)) continue;
+      const distance = camera.position.distanceTo(bounds.center) - bounds.radius;
+      const batch = distance < 95 ? this.near : this.far;
+      batch.instanceMatrix.copyAt(batch.count, this.mesh.instanceMatrix, rec.idx);
+      batch.instanceColor.copyAt(batch.count, this.mesh.instanceColor, rec.idx);
+      batch.count++;
+    }
+    for (const batch of [this.near, this.far]) {
+      if (batch.count) batch.instanceMatrix.needsUpdate = batch.instanceColor.needsUpdate = true;
+    }
+  }
+
   /** Re-apply an instance's display color (flow highlighting). */
   tint(idx, colorInt) {
     this.mesh.setColorAt(idx, _color.set(colorInt));
@@ -188,7 +222,7 @@ export class VehiclePool {
       _dummy.updateMatrix();
       this.mesh.setMatrixAt(rec.idx, _dummy.matrix);
       if (this.beacons) {
-        _dummy.position.y = y + 1.86 * grow;
+        _dummy.position.y = y + 1.76 * grow;
         _dummy.position.z -= .14 * rec.dirSign * grow;
         _dummy.scale.set(grow, grow, grow);
         _dummy.updateMatrix();
@@ -217,6 +251,7 @@ export class VehiclePool {
       this.beacons.count = 0;
       this.beacons.instanceMatrix.needsUpdate = true;
     }
+    this.near.count = this.far.count = 0;
     this.recycled = 0;
   }
 }
@@ -320,6 +355,7 @@ function buildWreck() {
   g.rotateZ(0.15);   // sagging onto the shoulder
   g.rotateY(0.55);   // pulled over at an angle
   g.scale(1.4, 1.4, 1.4);
+  g.translate(0, .18, 0);
   return g;
 }
 
@@ -333,7 +369,8 @@ export class FlarePool {
     this.type = 'flare';
     this.cap = cap;
     const geo = buildWreck();
-    this.mat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.92, vertexColors: true });
+    this.mat = vehicleMaterial();
+    this.mat.transparent = true;
     this.mesh = new THREE.InstancedMesh(geo, this.mat, cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;

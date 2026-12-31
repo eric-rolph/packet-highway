@@ -48,6 +48,8 @@ export class TrafficController {
   constructor(scene, laneX) {
     this.laneX = laneX;
     this.pools = {};
+    this.frustum = new THREE.Frustum();
+    this.viewProjection = new THREE.Matrix4();
     for (const type of Object.keys(TYPE_SPECS)) this.pools[type] = new VehiclePool(scene, type);
     this.flares = new FlarePool(scene);
     this.queue = [];            // live batches: [{due, pkt}], due is monotonic
@@ -82,6 +84,12 @@ export class TrafficController {
         this.glow.push({ key: `${lane.key}|${dirKey}`, mat });
       }
     }
+  }
+
+  prepareView(camera) {
+    this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.viewProjection);
+    for (const pool of Object.values(this.pools)) pool.prepareView(camera, this.frustum);
   }
 
   get meshes() { return [...Object.values(this.pools).map((p) => p.mesh), this.flares.mesh]; }

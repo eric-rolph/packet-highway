@@ -1,0 +1,166 @@
+// Local coordinates are metres, +Z forward, Y up. A section is
+// [z, half width, sill, crown, taper at the roof, optional lateral offset].
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// Linear tint weight, roughness and emitted light follow the sRGB base color.
+export const PAINT = [0xffffff, 1, 0.235, 0.075];
+export const SHADE = [0x8d9ba8, 1, 0.34, 0.045];
+export const GLASS = [0x0c1a2b, 0, 0.095, 0.08];
+export const RUBBER = [0x151721, 0, 0.83, 0];
+export const TRIM = [0x242d3a, 0, 0.47, 0.02];
+export const CHROME = [0xbacbd1, 0, 0.19, 0];
+export const STEEL = [0x788595, 0, 0.39, 0];
+export const LED = [0xcdecff, 0, 0.26, 2.65];
+export const RED = [0xff2518, 0, 0.24, 3.2];
+export const AMBER = [0xff961e, 0, 0.28, 2.1];
+export const SIDES = [-1, 1];
+
+// Length variation is confined to the space between two fixed anchor groups.
+// Rigid details use a single number. Unanchored parts stretch uniformly.
+export const join = (at, rear, front) => (z) => (z < at ? rear : front);
+
+function power(x, exponent) {
+  return Math.sign(x) * Math.abs(x) ** exponent;
+}
+
+// Superellipses range from a circular pressure vessel (1) to a softly
+// radiused sill (.35). Adjacent sections share normals, end caps do not.
+function loft(rows, exponent, steps) {
+  const positions = [],
+    indices = [];
+  rows.forEach(([z, w, low, high, taper = 0, x = 0], i) => {
+    for (let j = 0; j < steps; j++) {
+      const angle = (j * 2 * Math.PI) / steps;
+      const t = 0.5 + 0.5 * power(Math.sin(angle), exponent);
+      positions.push(x + (w - taper * t) * power(Math.cos(angle), exponent), low + (high - low) * t, z);
+      if (i === 0) continue;
+      const a = (i - 1) * steps + j,
+        b = (i - 1) * steps + ((j + 1) % steps);
+      indices.push(a, b, b + steps, a, b + steps, a + steps);
+    }
+  });
+  for (const end of [0, 1]) {
+    const start = end * (rows.length - 1) * steps * 3;
+    const n = positions.length / 3;
+    positions.push(...positions.slice(start, start + steps * 3));
+    for (let j = 1; j < steps - 1; j++) {
+      if (end) indices.push(n, n + j, n + j + 1);
+      else indices.push(n, n + j + 1, n + j);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+export function workshop(distant) {
+  const parts = [];
+  function add(g, [hex, tint, roughness, light], anchor, rim) {
+    const pos = g.attributes.position;
+    const color = new THREE.Color(hex);
+    const colors = new Float32Array(pos.count * 3),
+      finish = new Float32Array(pos.count * 4);
+    const wheel = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const z = pos.getZ(i);
+      const fixed = typeof anchor === 'function' ? anchor(z) : anchor;
+      color.toArray(colors, i * 3);
+      finish.set([tint, roughness, light, fixed == null ? 0 : z - fixed], i * 4);
+      if (rim) wheel.set([(z - rim.z) / rim.r, (pos.getY(i) - rim.r) / rim.r, 1 / rim.r], i * 3);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.setAttribute('finish', new THREE.BufferAttribute(finish, 4));
+    g.setAttribute('wheel', new THREE.BufferAttribute(wheel, 3));
+    g.deleteAttribute('uv');
+    parts.push(g);
+  }
+  function body(f, rows, anchor, exponent = 0.46, steps = 20) {
+    if (distant && f === CHROME) return;
+    add(loft(rows, exponent, distant ? 8 : steps), f, anchor);
+  }
+  function oval(f, x, y, z, rx, ry, rz, anchor = z) {
+    if (distant && Math.max(rx, ry, rz) < 0.145 && !f[3]) return;
+    add(
+      new THREE.SphereGeometry(1, distant ? 6 : 12, distant ? 4 : 8).scale(rx, ry, rz).translate(x, y, z),
+      f,
+      anchor,
+    );
+  }
+  function block(f, x, y, z, w, h, d, anchor = z) {
+    if (distant && !f[3] && Math.max(w, h, d) < 0.65) return;
+    add(new THREE.BoxGeometry(w, h, d).translate(x, y, z), f, anchor);
+  }
+  function pipe(f, r, points, anchor, segments = points.length - 1) {
+    if (distant && r < 0.075 && f[3] < 1) return;
+    const path = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
+    add(
+      new THREE.TubeGeometry(path, distant ? points.length - 1 : segments, r, distant ? 4 : 6, false),
+      f,
+      anchor,
+    );
+  }
+  function rod(f, r, a, b, anchor) {
+    if (distant && r < 0.056) return;
+    const v = new THREE.Vector3(...a),
+      w = new THREE.Vector3(...b);
+    const axis = w.clone().sub(v);
+    const g = new THREE.CylinderGeometry(r, r, axis.length(), 8, 1, true);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis.normalize()));
+    g.translate(...v.lerp(w, 0.5).toArray());
+    add(g, f, anchor);
+  }
+  function disc(f, x, y, z, r, h, axis = 'y', anchor = z) {
+    const g = new THREE.CylinderGeometry(r, r, h, distant ? 7 : 20);
+    if (axis === 'z') g.rotateX(Math.PI / 2);
+    if (axis === 'x') g.rotateZ(Math.PI / 2);
+    add(g.translate(x, y, z), f, anchor);
+  }
+
+  // Curved tread shoulders and inset wheels. The shader draws the machined
+  // spokes on the hub faces so wheel rotation needs no per-wheel draw call.
+  function wheel(x, z, r, width, anchor = z) {
+    if (distant) {
+      disc(RUBBER, x, r, z, r, width, 'x', anchor);
+      return;
+    }
+    const half = width / 2;
+    const profile = [
+      [0.59, -1],
+      [0.83, -1.04],
+      [0.97, -0.84],
+      [1, -0.55],
+      [1, 0.55],
+      [0.97, 0.84],
+      [0.83, 1.04],
+      [0.59, 1],
+    ];
+    const tire = new THREE.LatheGeometry(
+      profile.map(([a, b]) => new THREE.Vector2(a * r, b * half)),
+      20,
+    );
+    tire.rotateZ(Math.PI / 2).translate(x, r, z);
+    add(tire, RUBBER, anchor);
+    for (const s of SIDES) {
+      if (s * x < 0) continue;
+      const face = new THREE.CircleGeometry(r * 0.673, 20).rotateY((s * Math.PI) / 2);
+      add(face.translate(x + s * half, r, z), CHROME, anchor, { r, z });
+    }
+  }
+  function axle(z, r, track, anchor = z, arch = false) {
+    for (const s of SIDES) {
+      const width = r * 0.68;
+      wheel(s * (track - width / 2), z, r, width, anchor);
+      if (!arch || distant) continue;
+      const path = [];
+      for (let j = 0; j <= 12; j++) {
+        const a = -0.19 + (j * (Math.PI + 0.38)) / 12;
+        path.push([s * (track - 0.018), r + (r + 0.038) * Math.sin(a), z + (r + 0.038) * Math.cos(a)]);
+      }
+      pipe(TRIM, 0.046, path, anchor);
+    }
+  }
+  return { body, oval, block, pipe, rod, disc, wheel, axle, finish: () => mergeGeometries(parts) };
+}
