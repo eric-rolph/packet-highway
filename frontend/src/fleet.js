@@ -1,5 +1,5 @@
 import { TYPE_SPECS } from './config.js';
-import { workshop, PANEL, PAINT, GLASS, RUBBER, TRIM, STEEL, LED, AMBER, RED, SIDES } from './coachwork.js';
+import { workshop, PANEL, PAINT, GLASS, RUBBER, TRIM, STEEL, CHROME, LED, AMBER, RED, SIDES } from './coachwork.js';
 import { deliveryVan, hauler } from './freight.js';
 
 function passenger(m, f, type) {
