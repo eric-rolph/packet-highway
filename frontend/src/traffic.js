@@ -38,9 +38,9 @@ function hash01(str) {
 }
 
 function dimColor(hex) {
-  const r = ((hex >> 16) & 255) * 0.16 | 0;
-  const g = ((hex >> 8) & 255) * 0.16 | 0;
-  const b = (hex & 255) * 0.16 | 0;
+  const r = ((hex >> 16) & 255) * 0.34 | 0;
+  const g = ((hex >> 8) & 255) * 0.34 | 0;
+  const b = (hex & 255) * 0.34 | 0;
   return (r << 16) | (g << 8) | b;
 }
 
@@ -359,7 +359,7 @@ export class TrafficController {
         this.labels.release(li);
         this.labeled.delete(li);
       } else {
-        this.labels.position(li, rec.x, 7.2, rec.z);
+        this.labels.position(li, rec.x, 5.6, rec.z);
       }
     }
 
@@ -367,7 +367,7 @@ export class TrafficController {
     for (const g of this.glow) {
       const v = this.decayedLoad(g.key, dt);
       this.laneLoad.set(g.key, v);
-      g.mat.opacity = Math.min(v / 60, 1) * 0.35;
+      g.mat.opacity = Math.min(v / 60, 1) * 0.095;
     }
   }
 

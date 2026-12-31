@@ -96,6 +96,11 @@
   #overlay #hud { display: none; }
   #overlay header { gap: 8px; flex-wrap: nowrap; }
   #pcap-meta { display: none; }
+  #overlay #toasts:not(:empty) {
+    position: static; align-self: center; translate: none; transform: none;
+    margin-top: 6px; flex-shrink: 0; max-height: 18dvh; overflow-y: auto;
+    pointer-events: auto;
+  }
 }
 @media(max-width: 900px) {
   #overlay header { flex-wrap: wrap; }
@@ -124,7 +129,6 @@
   #scrub-wrap { order: -1; flex: 0 0 100%; }
   #playback-bar > .num { width: auto; margin-left: auto; }
   #overlay #btn-play { width: 31px; height: 31px; }
-  #toasts { top: 112px; }
   #explorer:not([hidden]) { width: 100%; }
 }
 @media(max-width: 400px) {

@@ -67,9 +67,13 @@ export class Picker {
       this.ring.visible = false;
       return;
     }
-    const y = this.selected.pool.type === 'drone' ? rec.yBase : rec.yBase + 0.25;
+    const y = this.selected.pool.type === 'drone' ? rec.yBase - .75 : .14;
     this.ring.position.set(rec.x, y, rec.z);
-    const s = 1 + 0.12 * Math.sin(t * 5);
-    this.ring.scale.set(s, s, s);
+    // The torus lies in the road plane. Fit its long axis to the payload
+    // so the outline stays visible even under a multi-section convoy.
+    const pulse = 1 + .05 * Math.sin(t * 5);
+    const width = rec.len ? 2 : 3.4 * rec.boost;
+    const length = rec.len ? rec.len * .5 + .72 : 4.5 * rec.boost;
+    this.ring.scale.set(width * pulse / 3.4, length * pulse / 3.4, .65);
   }
 }

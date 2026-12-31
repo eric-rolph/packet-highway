@@ -103,6 +103,9 @@
       </div>
     </header>
 
+    <!-- On small screens notifications occupy their own row above the panels. -->
+    <div role="status" id="toasts" class="fixed top-[4.5rem] left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-full max-w-md px-3 pointer-events-none"></div>
+
     <!-- Middle row: stats left, detail right -->
     <div id="workspace" class="flex-1 flex items-stretch justify-between min-h-0 p-3 gap-3">
 
@@ -240,9 +243,6 @@
       </div>
     </footer>
   </div>
-
-  <!-- Toasts (centered below header — never overlaps side panels) -->
-  <div role="status" id="toasts" class="fixed top-[4.5rem] left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 w-full max-w-md px-3 pointer-events-none"></div>
 
   <!-- Live freeze-frame indicator -->
   <button id="frozen-pill" type="button" class="hidden fixed bottom-14 left-1/2 -translate-x-1/2 z-40 panel px-4 py-1.5 text-xs font-bold text-cyan-300 border-cyan-500/50 hover:bg-cyan-500/20 transition-colors pointer-events-auto cursor-pointer shadow-lg">

@@ -178,10 +178,10 @@ ui = new UI({
     }
     if (n === 4) {
       const sel = picker.selected;
-      if (sel?.rec && !sel.rec.gone) {
+      if (sel?.rec?.dirSign && !sel.rec.gone) {
         setChase(() => {
           const s = picker.selected;
-          return s?.rec && !s.rec.gone ? s.rec : null;
+          return s?.rec?.dirSign && !s.rec.gone ? s.rec : null;
         });
         ui.toast('Chase cam — riding with the selected packet. 1/2/3 or drag to exit.', 'info');
       } else {
@@ -331,6 +331,8 @@ function step(now, render) {
   if (render) {
     picker.update(t);
     updateCamera(now);
+    camera.updateMatrixWorld();
+    traffic.labels.layout(camera, traffic.labeled, window.innerHeight);
     composer.render();
     if (shotPending) {
       shotPending = false;
