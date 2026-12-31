@@ -11,8 +11,8 @@ export const RUBBER = [0x151721, 0, 0.83, 0];
 export const TRIM = [0x242d3a, 0, 0.47, 0.02];
 export const CHROME = [0xbacbd1, 0, 0.19, 0];
 export const STEEL = [0x788595, 0, 0.39, 0];
-export const LED = [0xcdecff, 0, 0.26, 2.65];
-export const RED = [0xff2518, 0, 0.24, 3.2];
+export const LED = [0xcdecff, 0, 0.26, 1.72];
+export const RED = [0xff2518, 0, 0.24, 1.91];
 export const AMBER = [0xff961e, 0, 0.28, 2.1];
 export const SIDES = [-1, 1];
 
@@ -58,24 +58,37 @@ function loft(rows, exponent, steps) {
 
 export function workshop(distant) {
   const parts = [];
-  function add(g, [hex, tint, roughness, light], anchor, rim) {
+  function add(g, [hex, tint, roughness, light], anchor, detail) {
     const pos = g.attributes.position;
     const color = new THREE.Color(hex);
     const colors = new Float32Array(pos.count * 3),
       finish = new Float32Array(pos.count * 4);
-    const wheel = new Float32Array(pos.count * 3);
+    const surface = new Float32Array(pos.count * 3);
     for (let i = 0; i < pos.count; i++) {
       const z = pos.getZ(i);
       const fixed = typeof anchor === 'function' ? anchor(z) : anchor;
       color.toArray(colors, i * 3);
       finish.set([tint, roughness, light, fixed == null ? 0 : z - fixed], i * 4);
-      if (rim) wheel.set([(z - rim.z) / rim.r, (pos.getY(i) - rim.r) / rim.r, 1 / rim.r], i * 3);
+      // Positive Z marks a wheel face. Negative Z selects the cab profile.
+      if (detail?.r) {
+        surface.set([(z - detail.z) / detail.r, (pos.getY(i) - detail.r) / detail.r, 1 / detail.r], i * 3);
+      } else if (detail?.canopy) {
+        surface.set([pos.getX(i), z, (detail.hatch ? -6 : -3) - pos.getY(i)], i * 3);
+      } else if (detail?.nose) {
+        surface.set([pos.getY(i), detail.nose - z, detail.van ? -1 : -2], i * 3);
+      }
     }
     g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     g.setAttribute('finish', new THREE.BufferAttribute(finish, 4));
-    g.setAttribute('wheel', new THREE.BufferAttribute(wheel, 3));
+    g.setAttribute('surface', new THREE.BufferAttribute(surface, 3));
     g.deleteAttribute('uv');
     parts.push(g);
+  }
+  function canopy(rows, hatch) {
+    add(loft(rows, 0.495, distant ? 12 : 32), PAINT, null, { canopy: true, hatch });
+  }
+  function cab(rows, anchor, nose, van) {
+    add(loft(rows, 0.39, distant ? 12 : 32), PAINT, anchor, { nose, van });
   }
   function body(f, rows, anchor, exponent = 0.46, steps = 20) {
     if (distant && f === CHROME) return;
@@ -84,7 +97,7 @@ export function workshop(distant) {
   function oval(f, x, y, z, rx, ry, rz, anchor = z) {
     if (distant && Math.max(rx, ry, rz) < 0.145 && !f[3]) return;
     add(
-      new THREE.SphereGeometry(1, distant ? 6 : 12, distant ? 4 : 8).scale(rx, ry, rz).translate(x, y, z),
+      new THREE.SphereGeometry(1, distant ? 6 : 16, distant ? 4 : 10).scale(rx, ry, rz).translate(x, y, z),
       f,
       anchor,
     );
@@ -127,6 +140,7 @@ export function workshop(distant) {
       return;
     }
     const half = width / 2;
+    if (x) disc(RUBBER, x - Math.sign(x) * 0.022, r, z, r * 1.035, width, 'x', anchor);
     const profile = [
       [0.59, -1],
       [0.83, -1.04],
@@ -145,8 +159,8 @@ export function workshop(distant) {
     add(tire, RUBBER, anchor);
     for (const s of SIDES) {
       if (s * x < 0) continue;
-      const face = new THREE.CircleGeometry(r * 0.673, 20).rotateY((s * Math.PI) / 2);
-      add(face.translate(x + s * half, r, z), CHROME, anchor, { r, z });
+      const face = new THREE.CircleGeometry(r * 0.673, 28).rotateY((s * Math.PI) / 2);
+      add(face.translate(x + s * (half - 0.008), r, z), CHROME, anchor, { r, z });
     }
   }
   function axle(z, r, track, anchor = z, arch = false) {
@@ -162,5 +176,5 @@ export function workshop(distant) {
       pipe(TRIM, 0.046, path, anchor);
     }
   }
-  return { body, oval, block, pipe, rod, disc, wheel, axle, finish: () => mergeGeometries(parts) };
+  return { canopy, cab, body, oval, block, pipe, rod, disc, wheel, axle, finish: () => mergeGeometries(parts) };
 }

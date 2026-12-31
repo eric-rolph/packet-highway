@@ -53,7 +53,7 @@ function contactLights(body, type, spec) {
         float beam = smoothstep(-.2,.27,front)*(1.-smoothstep(.0,6.85,front));
         beam *= 1.-smoothstep(.0,.64+max(front,0.)*.35,dx);
         float tail = 1.-smoothstep(0.,1.,length(vec2(dx/.7,back*.45)));
-        gl_FragColor = vec4(light*(vec3(.12,.24,.38)*beam + vec3(.48,.012,.014)*tail),shadow);
+        gl_FragColor = vec4(light*(vec3(.095,.18,.28)*beam + vec3(.18,.009,.007)*tail),shadow);
       }`,
   });
   const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(), material, spec.cap);
@@ -222,7 +222,7 @@ export class VehiclePool {
       _dummy.updateMatrix();
       this.mesh.setMatrixAt(rec.idx, _dummy.matrix);
       if (this.beacons) {
-        _dummy.position.y = y + 1.76 * grow;
+        _dummy.position.y = y + 1.706 * grow;
         _dummy.position.z -= .14 * rec.dirSign * grow;
         _dummy.scale.set(grow, grow, grow);
         _dummy.updateMatrix();
@@ -235,7 +235,7 @@ export class VehiclePool {
     if (this.beacons) {
       this.beacons.count = this.mesh.count;
       this.beacons.instanceMatrix.needsUpdate = true;
-      this.beaconMat.opacity = 0.3 + 0.7 * Math.abs(Math.sin(t * 9));
+      this.beaconMat.opacity = 0.69 + 0.31 * Math.abs(Math.sin(t * 9));
       // police: whole bar alternates red/blue; signal cars: per-instance flag color
       if (this.type === 'police') {
         this.beaconMat.color.copy(Math.floor(t * 4) % 2 ? POLICE_RED : POLICE_BLUE);
