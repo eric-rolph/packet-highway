@@ -97,11 +97,15 @@ npm run build --prefix tools/offline
 
 Open `packet-highway.html` directly in a WebGL 2 browser. It includes Three.js, styles, the demo generator and the browser capture parser. Live interfaces still require the Python server. The regular server and GitHub Pages work without this build step.
 
-An optional end-to-end check opens the built file offline in Chrome, imports a two-packet test capture, checks the JSON download and verifies the controls at four screen widths. With Python Playwright and Chrome installed, run `python tools/offline/check.py` after building.
+An optional end-to-end check opens the built file offline in Chrome, selects a vehicle and checks the chase camera, imports a two-packet test capture, checks the JSON download and verifies the controls at four screen widths. With Python Playwright and Chrome installed, run `python tools/offline/check.py` after building.
 
 ## Reading the road
 
-The cyan edge marks **inbound** traffic to the glowing `LOCALHOST` gate. The pink edge marks **outbound** traffic to `INTERNET`. Each lane carries one class of service: web, DNS, management, infrastructure, file transfer, other and ICMP.
+Cyan rails mark **inbound** traffic toward `LOCALHOST`. Pink rails mark **outbound** traffic toward `INTERNET`. Headlights point in the direction of travel. Red taillights mark the rear of each vehicle.
+
+For a close look, freeze the road with **Space**, click a vehicle and press **4**. Press **Space** again to ride along. Press **1** to return to the overview or **2** to compare lane spacing from above.
+
+Separate lanes carry web, DNS, management, infrastructure, file transfer, other and ICMP traffic.
 
 | Traffic | Vehicle |
 |---|---|
@@ -198,6 +202,8 @@ FastAPI and Scapy run the server. The page is plain Three.js in ES modules, with
 | Startup, render loop and data sources | `frontend/src/main.js`, `sources.js` |
 | Capture parser and synthetic traffic when there is no server | `frontend/src/browser_engine.js` |
 | Protocols, lanes, colors and vehicle rules. The legend is generated from this file. | `frontend/src/config.js` |
+| Bridge deck, signs, waterfront, lighting and cameras | `frontend/src/bridge.js`, `highway.js`, `harbor.js`, `scene.js` |
+| Vehicle models, paint and lighting | `frontend/src/fleet.js` |
 | Lane scheduling, convoys, breakdowns and vehicle pools | `frontend/src/traffic.js`, `vehicles.js` |
 | TCP and DNS health | `frontend/src/flows.js`, `dns.js` |
 | Packet search, conversation filters and JSON export | `frontend/src/explorer.js` |
@@ -207,7 +213,7 @@ FastAPI and Scapy run the server. The page is plain Three.js in ES modules, with
 
 The sample capture is built from real Scapy packets and then parsed again, so it also tests the parser from end to end.
 
-Vehicles are GPU-instanced, and new ones reuse the slots of those that left. Typical load: 60–165 FPS with hundreds of active vehicles while taking in more than 800 packets a second.
+Vehicles are GPU-instanced, and new ones reuse the slots of those that left. The cab and wheels keep their proportions as the cargo section grows with packet size.
 
 The [`mesh/`](mesh/README.md) folder is a separate project: a Rust core and React Native bridge for a peer-to-peer mesh messenger.
 

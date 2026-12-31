@@ -1,6 +1,6 @@
 // Renderer, camera, lights, post-processing, orbit controls, camera presets.
 //
-// The look: night highway. ACES tone mapping + bloom make every emissive
+// The look: twilight highway. ACES tone mapping + bloom make every emissive
 // element (headlights, strobes, gates, lane glow, hazard wrecks) actually
 // glow; a PMREM room environment gives bodies and glass real reflections.
 import * as THREE from 'three';
@@ -10,6 +10,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { addHarbor } from './harbor.js';
 import { HALF_LEN } from './config.js';
 
 // 1 = overview · 2 = top-down "barcode timeline" · 3 = gate-level view
@@ -17,11 +18,11 @@ const PRESETS = {
   get 1() {
     // Portrait screens need a sight line along the median to see both lanes.
     return window.innerWidth / window.innerHeight < 1
-      ? { pos: [-6, 75, -170], target: [0, 0, 40] }
-      : { pos: [-53, 59, -127], target: [14, 0, 42] };
+      ? { pos: [-2, 27, -125], target: [0, 0, -10] }
+      : { pos: [-12, 15, -84], target: [10, 0, -17] };
   },
   2: { pos: [0, 540, 31], target: [0, 0, 30] },
-  3: { pos: [42, 24, 165], target: [0, 12, HALF_LEN + 6] },
+  3: { pos: [31, 12, 210], target: [2, 1, HALF_LEN + 6] },
 };
 
 export function createScene(canvas, { onCameraMode } = {}) {
@@ -33,27 +34,8 @@ export function createScene(canvas, { onCameraMode } = {}) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x081528);
-  scene.fog = new THREE.Fog(0x173150, 310, 920);
-  // Horizon haze, fixed to the scene so it follows the orbit camera.
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(1100, 48, 32),
-    new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthWrite: false,
-      vertexShader: `varying vec3 ray;
-        void main(){
-          ray = position;
-          gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
-        }`,
-      fragmentShader: `varying vec3 ray;
-        void main(){
-          vec3 d = normalize(ray);
-          float band = exp(-abs(d.y) * 12.);
-          vec3 horizon = mix(vec3(.018,.028,.082), vec3(.035,.105,.19), max(d.z,0.));
-          gl_FragColor = vec4(mix(vec3(.003,.007,.018), horizon, band), 1.);
-        }`,
-    }));
-  sky.renderOrder = -10;
-  sky.frustumCulled = false;
-  scene.add(sky);
+  scene.fog = new THREE.Fog(0x55466a, 285, 1100);
+  addHarbor(scene);
 
   // image-based lighting: cheap reflections on car bodies and glass
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -69,25 +51,16 @@ export function createScene(canvas, { onCameraMode } = {}) {
   controls.enableDamping = true;
   controls.dampingFactor = 0.06;
   controls.maxPolarAngle = 1.52;
-  controls.minDistance = 25;
+  controls.minDistance = 8;
   controls.maxDistance = 760;
 
-  scene.add(new THREE.HemisphereLight(0x96a8cc, 0x0a0e1a, 0.65));
-  const sun = new THREE.DirectionalLight(0xcfe3ff, 0.95);
+  scene.add(new THREE.HemisphereLight(0xb5caff, 0x402749, .82));
+  const sun = new THREE.DirectionalLight(0xffe2d4, 1.28);
   sun.position.set(140, 220, 90);
   scene.add(sun);
-  const rim = new THREE.DirectionalLight(0x7c3aed, 0.35);
+  const rim = new THREE.DirectionalLight(0x80adff, .87);
   rim.position.set(-120, 60, -160);
   scene.add(rim);
-
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000),
-    new THREE.MeshBasicMaterial({ color: 0x0c1728 }));
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.y = -1.1;
-  scene.add(ground);
-  const grid = new THREE.GridHelper(1600, 64, 0x284769, 0x1e314c);
-  grid.position.y = -0.2;
-  scene.add(grid);
 
   // starfield shell
   {
@@ -96,15 +69,15 @@ export function createScene(canvas, { onCameraMode } = {}) {
     for (let i = 0; i < n; i++) {
       const r = 650 + Math.random() * 350;
       const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(Math.random() * 0.9); // bias above the horizon
+      const phi = Math.acos(Math.random() * 0.78); // bias above the horizon
       pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      pos[i * 3 + 1] = Math.abs(r * Math.cos(phi)) + 10;
+      pos[i * 3 + 1] = Math.abs(r * Math.cos(phi)) + 140;
       pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     const stars = new THREE.Points(g, new THREE.PointsMaterial({
-      color: 0x9db4d8, size: 1.4, sizeAttenuation: false, transparent: true, opacity: 0.75, fog: false,
+      color: 0x9db4d8, size: 1.4, sizeAttenuation: false, transparent: true, opacity: 0.46, fog: false,
     }));
     stars.raycast = () => {};
     scene.add(stars);
@@ -189,10 +162,12 @@ export function createScene(canvas, { onCameraMode } = {}) {
         setPreset(1); // the vehicle reached its gate — drift back to overview
       } else {
         const d = r.dirSign;
-        const side = r.x >= 0 ? 9 : -9;
-        _chasePos.set(r.x + side, 10, r.z - d * 17);
-        _chaseTarget.set(r.x, 2, r.z + d * 14);
-        const k = 1 - Math.exp(-4.5 * dt);
+        const side = r.x >= 0 ? -1 : 1;
+        const height = r.yBase || 0;
+        const distance = 8 + .53 * r.len;
+        _chasePos.set(r.x + side * 4.2, height + 4.5, r.z - d * distance);
+        _chaseTarget.set(r.x, height + 1.25, r.z + d * 6);
+        const k = reducedMotion.matches ? 1 : 1 - Math.exp(-11 * dt);
         camera.position.lerp(_chasePos, k);
         controls.target.lerp(_chaseTarget, k);
       }

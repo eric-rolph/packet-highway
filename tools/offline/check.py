@@ -22,6 +22,39 @@ def example_capture():
     return pcap
 
 
+def check_scene(page):
+    """Freeze the demo and click a real projected vehicle in the opening view."""
+    page.wait_for_function("window.__ph && __ph.traffic.activeCount() > 20")
+    page.keyboard.press("Space")
+    points = page.evaluate("""() => {
+        const {camera, traffic} = __ph;
+        const points = [];
+        for (const pool of Object.values(traffic.pools)) {
+            for (const rec of pool.active.values()) {
+                const p = camera.position.clone().set(rec.x, rec.yBase + 1, rec.z).project(camera);
+                if (p.z < 0 || p.z >= 1 || p.y > 0 || p.y < -.7) continue;
+                const x = (p.x + 1) * innerWidth / 2, y = (1 - p.y) * innerHeight / 2;
+                if (document.elementFromPoint(x, y)?.id === "scene-canvas") points.push([x, y]);
+            }
+        }
+        return points.sort((a, b) => b[1] - a[1]);
+    }""")
+    for x, y in points[:12]:
+        page.mouse.click(x, y)
+        if page.evaluate("!!__ph.picker().selected?.rec"):
+            break
+    else:
+        raise AssertionError("No visible vehicle could be selected")
+    page.keyboard.press("4")
+    page.wait_for_function("""() => {
+        const r = __ph.picker().selected?.rec;
+        return r && Math.abs(__ph.camera.position.z - r.z) < 10 + r.len * .54
+            && __ph.camera.position.y < 11;
+    }""")
+    page.keyboard.press("Escape")
+    page.keyboard.press("1")
+
+
 def check_capture(page):
     page.set_viewport_size({"width": 375, "height": 720})
     page.locator("#tab-pcap").click()
@@ -67,8 +100,9 @@ if __name__ == "__main__":
         errors, requests = [], []
         page.on("pageerror", errors.append)
         page.on("request", lambda r: requests.append(r.url))
+        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
         page.goto(file.as_uri())
-        page.wait_for_function("window.__ph && __ph.stats.totalPkts > 0")
+        check_scene(page)
         check_capture(page)
         assert not errors, errors
         assert requests == [file.as_uri()], requests

@@ -1,7 +1,7 @@
 // Vehicle meshes & object pooling.
 //
-// Each vehicle type is ONE InstancedMesh (thousands of vehicles = ~10 draw
-// calls). The instance slots ARE the object pool: spawn() pops a free slot
+// Vehicle bodies and their pools of light use two draws per type.
+// The instance slots ARE the object pool: spawn() pops a free slot
 // index and writes its matrix; release() zero-scales it and returns the index
 // to the free list. Nothing is allocated per packet.
 //
@@ -10,147 +10,57 @@
 // spawn time that sphere is degenerate and every click-ray misses. We assign
 // a fixed sphere covering the whole highway instead.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildVehicle, vehicleMaterial } from './fleet.js';
 import { HALF_LEN, TYPE_SPECS } from './config.js';
-
-const WHITE = 0xffffff;       // tintable body parts (instance color multiplies)
-const DARK = 0x14171f;        // wheels, accents — barely affected by tint
-const GLASS = 0x0d1726;
-
-function colored(geo, color) {
-  const c = new THREE.Color(color);
-  const n = geo.attributes.position.count;
-  const arr = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) c.toArray(arr, i * 3);
-  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return geo;
-}
-
-function box(w, h, d, x, y, z, color) {
-  const g = new THREE.BoxGeometry(w, h, d);
-  g.translate(x, y, z);
-  return colored(g, color);
-}
-
-function wheel(r, len, x, y, z) {
-  const g = new THREE.CylinderGeometry(r, r, len, 10);
-  g.rotateZ(Math.PI / 2);
-  g.translate(x, y, z);
-  return colored(g, DARK);
-}
-
-function sedanParts() {
-  return [
-    box(1.9, 0.62, 4.1, 0, 0.74, 0, WHITE),
-    box(1.65, 0.55, 2.0, 0, 1.32, -0.15, GLASS),
-    wheel(0.42, 0.3, 0.85, 0.42, 1.3), wheel(0.42, 0.3, -0.85, 0.42, 1.3),
-    wheel(0.42, 0.3, 0.85, 0.42, -1.3), wheel(0.42, 0.3, -0.85, 0.42, -1.3),
-  ];
-}
-
-// All builders face +Z (front of the vehicle toward positive Z).
-const BUILDERS = {
-  motorcycle: () => mergeGeometries([
-    box(0.55, 0.5, 2.3, 0, 0.85, 0, WHITE),
-    box(0.5, 0.65, 0.5, 0, 1.4, -0.35, DARK),
-    wheel(0.42, 0.22, 0, 0.42, 0.9),
-    wheel(0.42, 0.22, 0, 0.42, -0.9),
-  ]),
-  sedan: () => mergeGeometries(sedanParts()),
-  van: () => mergeGeometries([
-    box(2.1, 1.5, 3.4, 0, 1.18, -0.55, WHITE),
-    box(2.0, 0.95, 1.5, 0, 0.92, 1.85, WHITE),
-    box(1.8, 0.5, 0.25, 0, 1.45, 2.6, GLASS),
-    wheel(0.48, 0.32, 0.95, 0.48, 1.7), wheel(0.48, 0.32, -0.95, 0.48, 1.7),
-    wheel(0.48, 0.32, 0.95, 0.48, -1.45), wheel(0.48, 0.32, -0.95, 0.48, -1.45),
-  ]),
-  truck: () => mergeGeometries([
-    box(2.4, 2.25, 6.2, 0, 1.6, -1.0, WHITE),
-    box(2.2, 1.55, 1.9, 0, 1.15, 3.1, WHITE),
-    box(2.0, 0.6, 0.25, 0, 1.7, 4.0, GLASS),
-    wheel(0.55, 0.34, 1.05, 0.55, 3.2), wheel(0.55, 0.34, -1.05, 0.55, 3.2),
-    wheel(0.55, 0.34, 1.05, 0.55, -0.6), wheel(0.55, 0.34, -1.05, 0.55, -0.6),
-    wheel(0.55, 0.34, 1.05, 0.55, -2.6), wheel(0.55, 0.34, -1.05, 0.55, -2.6),
-  ]),
-  // ICMP: black & white cruiser, light bar gets the red/blue strobe overlay
-  police: () => mergeGeometries([
-    ...sedanParts(),
-    box(1.95, 0.18, 1.2, 0, 1.08, 1.4, DARK),   // hood stripe
-    box(1.95, 0.18, 1.0, 0, 1.08, -1.6, DARK),  // trunk stripe
-    box(1.1, 0.14, 0.42, 0, 1.66, -0.15, DARK), // light-bar base
-  ]),
-  // TCP control: compact car, single-color strobe overlay
-  signal: () => mergeGeometries([
-    box(1.7, 0.6, 3.4, 0, 0.72, 0, WHITE),
-    box(1.5, 0.5, 1.6, 0, 1.25, -0.1, GLASS),
-    box(0.9, 0.14, 0.4, 0, 1.57, -0.1, DARK),
-    wheel(0.4, 0.28, 0.78, 0.4, 1.1), wheel(0.4, 0.28, -0.78, 0.4, 1.1),
-    wheel(0.4, 0.28, 0.78, 0.4, -1.1), wheel(0.4, 0.28, -0.78, 0.4, -1.1),
-  ]),
-  // UDP: connectionless — never touches the road
-  drone: () => {
-    const rotor = (x, z) => {
-      const g = new THREE.CylinderGeometry(0.5, 0.5, 0.07, 12);
-      g.translate(x, 0.34, z);
-      return colored(g, 0x2a3346);
-    };
-    return mergeGeometries([
-      box(0.85, 0.3, 0.85, 0, 0, 0, WHITE),
-      box(2.1, 0.1, 0.16, 0, 0.18, 0, DARK),
-      box(0.16, 0.1, 2.1, 0, 0.18, 0, DARK),
-      rotor(0.95, 0.95), rotor(-0.95, 0.95), rotor(0.95, -0.95), rotor(-0.95, -0.95),
-    ]);
-  },
-  // ARP & friends: slow three-wheeled maintenance cart with amber cab light
-  cart: () => mergeGeometries([
-    box(1.3, 0.8, 1.9, 0, 0.85, -0.3, WHITE),      // tool bed
-    box(1.1, 0.9, 1.0, 0, 0.95, 0.95, WHITE),      // cab
-    box(0.95, 0.35, 0.2, 0, 1.25, 1.5, GLASS),
-    box(0.3, 0.18, 0.3, 0, 1.5, 0.95, DARK),       // beacon stub
-    wheel(0.34, 0.24, 0.6, 0.34, -0.85), wheel(0.34, 0.24, -0.6, 0.34, -0.85),
-    wheel(0.34, 0.24, 0, 0.34, 1.15),
-  ]),
-  // Aggregated burst: articulated road train (cab + 3 trailers)
-  convoy: () => mergeGeometries([
-    box(2.2, 1.6, 1.9, 0, 1.2, 4.6, WHITE),        // cab
-    box(2.0, 0.6, 0.25, 0, 1.75, 5.55, GLASS),
-    box(2.3, 1.9, 2.6, 0, 1.45, 2.2, WHITE),       // trailer 1
-    box(2.3, 1.9, 2.6, 0, 1.45, -0.8, WHITE),      // trailer 2
-    box(2.3, 1.9, 2.6, 0, 1.45, -3.8, WHITE),      // trailer 3
-    wheel(0.5, 0.34, 1.0, 0.5, 4.6), wheel(0.5, 0.34, -1.0, 0.5, 4.6),
-    wheel(0.5, 0.34, 1.0, 0.5, 2.0), wheel(0.5, 0.34, -1.0, 0.5, 2.0),
-    wheel(0.5, 0.34, 1.0, 0.5, -1.0), wheel(0.5, 0.34, -1.0, 0.5, -1.0),
-    wheel(0.5, 0.34, 1.0, 0.5, -4.0), wheel(0.5, 0.34, -1.0, 0.5, -4.0),
-  ]),
-};
 
 const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
 const POLICE_RED = new THREE.Color(0xef4444);
 const POLICE_BLUE = new THREE.Color(0x3b82f6);
 
-// headlight/taillight strips per type: [half-width of light placement]
-const LIGHT_X = {
-  motorcycle: 0, sedan: 0.62, van: 0.72, truck: 0.78,
-  police: 0.62, signal: 0.55, cart: 0.42, convoy: 0.75,
-};
-
-// White up front, red at the rear — with bloom these read as real traffic
-// at night, and double as a direction cue.
-function lightsGeometry(type, len) {
-  const x = LIGHT_X[type] ?? 0.6;
-  const half = len / 2;
-  const parts = [
-    box(0.4, 0.18, 0.12, x, 0.72, half + 0.02, 0xffffff),
-    box(0.36, 0.16, 0.12, x, 0.74, -half - 0.02, 0xff2a2a),
-  ];
-  if (x > 0) {
-    parts.push(
-      box(0.4, 0.18, 0.12, -x, 0.72, half + 0.02, 0xffffff),
-      box(0.36, 0.16, 0.12, -x, 0.74, -half - 0.02, 0xff2a2a),
-    );
-  }
-  return mergeGeometries(parts);
+// One ground quad follows each body. Derive the lamp positions from the
+// stretched wheelbase, keeping the light throw constant across payloads.
+function contactLights(body, type, spec) {
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, premultipliedAlpha: true,
+    uniforms: {
+      halfLength: { value: spec.len / 2 },
+      halfWidth: { value: type === 'motorcycle' ? .44 : type === 'cart' ? .76 : 1.14 },
+      light: { value: type === 'drone' ? 0 : 1 },
+    },
+    vertexShader: `
+      uniform float halfLength;
+      varying vec3 road;
+      void main() {
+        float size = length(instanceMatrix[0].xyz);
+        // Plane +Y maps to road -Z so the top face stays visible.
+        float endZ = halfLength * length(instanceMatrix[2].xyz);
+        vec2 p = vec2(position.x*7.*size, -position.y*(endZ*2.+10.*size)+2.*size);
+        road = vec3(p,endZ);
+        vec3 world = instanceMatrix[3].xyz + sign(instanceMatrix[0].x)*vec3(p.x,0.,p.y);
+        world.y = .065;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(world,1.);
+      }`,
+    fragmentShader: `
+      uniform float halfWidth, light;
+      varying vec3 road;
+      void main() {
+        float x = abs(road.x), front = road.y-road.z, back = -road.y-road.z;
+        vec2 offset = max(vec2(x-halfWidth,abs(road.y)-road.z+.22),0.);
+        float shadow = .87*(1.-smoothstep(0.,.77,length(offset)));
+        float dx = abs(x-halfWidth*.61);
+        float beam = smoothstep(-.2,.27,front)*(1.-smoothstep(.0,6.85,front));
+        beam *= 1.-smoothstep(.0,.64+max(front,0.)*.35,dx);
+        float tail = 1.-smoothstep(0.,1.,length(vec2(dx/.7,back*.45)));
+        gl_FragColor = vec4(light*(vec3(.12,.24,.38)*beam + vec3(.48,.012,.014)*tail),shadow);
+      }`,
+  });
+  const mesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(), material, spec.cap);
+  mesh.instanceMatrix = body.instanceMatrix;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+  mesh.raycast = () => {};
+  return mesh;
 }
 
 function parkMatrix() {
@@ -168,8 +78,7 @@ export class VehiclePool {
     this.cap = spec.cap;
     this.hasBeacon = type === 'police' || type === 'signal';
 
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.2, roughness: 0.55 });
-    this.mesh = new THREE.InstancedMesh(BUILDERS[type](), mat, this.cap);
+    this.mesh = new THREE.InstancedMesh(buildVehicle(type), vehicleMaterial(), this.cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     this.mesh.userData.pool = this;
@@ -181,22 +90,13 @@ export class VehiclePool {
     }
     scene.add(this.mesh);
 
-    // unlit, un-tone-mapped lights so bloom catches them (drones fly dark)
-    this.lights = null;
-    if (type !== 'drone') {
-      const lmat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
-      this.lights = new THREE.InstancedMesh(lightsGeometry(type, spec.len), lmat, this.cap);
-      this.lights.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      this.lights.frustumCulled = false;
-      this.lights.raycast = () => {};
-      for (let i = 0; i < this.cap; i++) this.lights.setMatrixAt(i, parkMatrix());
-      scene.add(this.lights);
-    }
+    this.contact = contactLights(this.mesh, type, spec);
+    scene.add(this.contact);
 
     this.beacons = null;
     if (this.hasBeacon) {
       this.beaconMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 1 });
-      this.beacons = new THREE.InstancedMesh(new THREE.BoxGeometry(0.55, 0.3, 1.1), this.beaconMat, this.cap);
+      this.beacons = new THREE.InstancedMesh(new THREE.BoxGeometry(1.28, .18, .32), this.beaconMat, this.cap);
       this.beacons.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.beacons.frustumCulled = false;
       this.beacons.raycast = () => {};            // clicks go to the car body
@@ -207,6 +107,8 @@ export class VehiclePool {
       scene.add(this.beacons);
     }
 
+    this.mesh.count = this.contact.count = 0;
+    if (this.beacons) this.beacons.count = 0;
     this.free = [];
     for (let i = this.cap - 1; i >= 0; i--) this.free.push(i);
     this.active = new Map(); // idx -> record (insertion order = age)
@@ -240,6 +142,7 @@ export class VehiclePool {
       meta: opts.meta,
     };
     this.active.set(idx, rec);
+    this.mesh.count = Math.max(this.mesh.count, idx + 1);
     this.mesh.setColorAt(idx, _color.set(opts.color));
     this.mesh.instanceColor.needsUpdate = true;
     if (this.beacons) {
@@ -254,8 +157,8 @@ export class VehiclePool {
     if (!rec) return;
     rec.gone = true; // sub-lane queues compact lazily
     this.active.delete(idx);
+    while (this.mesh.count && !this.active.has(this.mesh.count - 1)) this.mesh.count--;
     this.mesh.setMatrixAt(idx, parkMatrix());
-    if (this.lights) this.lights.setMatrixAt(idx, parkMatrix());
     if (this.beacons) this.beacons.setMatrixAt(idx, parkMatrix());
     this.free.push(idx);
   }
@@ -284,9 +187,9 @@ export class VehiclePool {
       _dummy.scale.set(grow, grow, rec.scaleL * grow);
       _dummy.updateMatrix();
       this.mesh.setMatrixAt(rec.idx, _dummy.matrix);
-      if (this.lights) this.lights.setMatrixAt(rec.idx, _dummy.matrix);
       if (this.beacons) {
-        _dummy.position.y = y + (this.type === 'police' ? 1.85 : 1.72);
+        _dummy.position.y = y + 1.86 * grow;
+        _dummy.position.z -= .14 * rec.dirSign * grow;
         _dummy.scale.set(grow, grow, grow);
         _dummy.updateMatrix();
         this.beacons.setMatrixAt(rec.idx, _dummy.matrix);
@@ -294,8 +197,9 @@ export class VehiclePool {
     }
     for (const idx of done) this.release(idx);
     this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.lights) this.lights.instanceMatrix.needsUpdate = true;
+    this.contact.count = this.mesh.count;
     if (this.beacons) {
+      this.beacons.count = this.mesh.count;
       this.beacons.instanceMatrix.needsUpdate = true;
       this.beaconMat.opacity = 0.3 + 0.7 * Math.abs(Math.sin(t * 9));
       // police: whole bar alternates red/blue; signal cars: per-instance flag color
@@ -308,8 +212,11 @@ export class VehiclePool {
   clear() {
     for (const idx of [...this.active.keys()]) this.release(idx);
     this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.lights) this.lights.instanceMatrix.needsUpdate = true;
-    if (this.beacons) this.beacons.instanceMatrix.needsUpdate = true;
+    this.contact.count = this.mesh.count;
+    if (this.beacons) {
+      this.beacons.count = 0;
+      this.beacons.instanceMatrix.needsUpdate = true;
+    }
     this.recycled = 0;
   }
 }
@@ -324,7 +231,7 @@ export class LabelPool {
       canvas.width = 128; canvas.height = 64;
       const tex = new THREE.CanvasTexture(canvas);
       const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-      spr.scale.set(11, 5.5, 1);
+      spr.scale.set(5.9, 2.95, 1);
       spr.visible = false;
       scene.add(spr);
       this.entries.push({ spr, canvas, tex });
@@ -341,10 +248,14 @@ export class LabelPool {
     g.font = 'bold 40px ui-monospace, monospace';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.shadowColor = 'rgba(34,211,238,0.9)';
-    g.shadowBlur = 12;
+    g.fillStyle = '#061425';
+    g.fillRect(3, 4, 122, 55);
+    g.strokeStyle = '#50dbef';
+    g.lineWidth = 3;
+    g.strokeRect(3, 4, 122, 55);
     g.fillStyle = '#e2e8f0';
-    g.fillText(text, 64, 32);
+    g.fillText(text, 64, 32, 112);
+    tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
     spr.visible = true;
     return idx;
@@ -365,13 +276,7 @@ export class LabelPool {
 // metaphor for "this connection/lookup failed here". Tilted and angled so it
 // reads as a wreck, not traffic; the whole body takes the failure tint.
 function buildWreck() {
-  const g = mergeGeometries([
-    box(1.9, 0.62, 4.1, 0, 0.74, 0, WHITE),
-    box(1.65, 0.55, 2.0, 0, 1.32, -0.15, GLASS),
-    box(0.8, 0.3, 0.8, 0, 1.78, 0.5, WHITE),        // hazard beacon block
-    wheel(0.42, 0.3, 0.85, 0.42, 1.3), wheel(0.42, 0.3, -0.85, 0.42, 1.3),
-    wheel(0.42, 0.3, 0.85, 0.42, -1.3), wheel(0.42, 0.3, -0.85, 0.42, -1.3),
-  ]);
+  const g = buildVehicle('sedan');
   g.rotateZ(0.15);   // sagging onto the shoulder
   g.rotateY(0.55);   // pulled over at an angle
   g.scale(1.4, 1.4, 1.4);
@@ -399,6 +304,7 @@ export class FlarePool {
       this.mesh.setColorAt(i, _color.set(0xffffff));
     }
     scene.add(this.mesh);
+    this.mesh.count = 0;
     this.free = [];
     for (let i = cap - 1; i >= 0; i--) this.free.push(i);
     this.active = new Map();
@@ -434,6 +340,7 @@ export class FlarePool {
     meta.attempts = meta.attempts ?? 1;
     const rec = { idx, x, z, yBase: 0, born: at ?? -1, replay: at != null, boost: 1, refresh: false, key, meta };
     this.active.set(idx, rec);
+    this.mesh.count = Math.max(this.mesh.count, idx + 1);
     if (key) this.byKey.set(key, rec);
     this.mesh.setColorAt(idx, _color.set(color));
     this.mesh.instanceColor.needsUpdate = true;
@@ -443,6 +350,7 @@ export class FlarePool {
     const rec = this.active.get(idx);
     if (!rec) return;
     this.active.delete(idx);
+    while (this.mesh.count && !this.active.has(this.mesh.count - 1)) this.mesh.count--;
     if (rec.key && this.byKey.get(rec.key) === rec) this.byKey.delete(rec.key);
     this.mesh.setMatrixAt(idx, parkMatrix());
     this.free.push(idx);
