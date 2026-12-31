@@ -8,19 +8,19 @@ const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 import { drawHistogram, drawSparkline } from './histogram.js';
 import { fmtBps, fmtBytes } from './stats.js';
 
-const esc = (s) => String(s ?? '—').replace(/[&<>"']/g, (c) => ({
+export const esc = (s) => String(s ?? '—').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
 export function fmtDur(sec) {
-  const s = Math.max(sec, 0);
+  const s = Math.round(Math.max(sec, 0) * 10) / 10;
   const m = Math.floor(s / 60);
   return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`;
 }
 
 export function fmtTime(ts) {
   const d = new Date(ts * 1000);
-  const ms = String(Math.floor((ts % 1) * 1000)).padStart(3, '0');
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
   return `${d.toLocaleTimeString([], { hour12: false })}.${ms}`;
 }
 
@@ -66,7 +66,11 @@ export class UI {
     this._histDirty = false;
     this._lastPlaying = null;
     this._playbackDuration = 0;
-    this._sidebarOpen = true;
+    this.compact = matchMedia('(max-width: 760px)');
+    this.toggleSidebar(!this.compact.matches);
+    this.compact.addEventListener('change', () => this.toggleSidebar(!this.compact.matches));
+    this.el.freeze = document.getElementById('freeze');
+    this.el.freeze.onclick = () => this.cb.onPlayToggle();
     this.buildLegend();
 
     this.el['tab-live'].onclick = () => this.cb.onModeSwitch('live');
@@ -92,16 +96,33 @@ export class UI {
 
     const scrub = this.el['scrub'];
     const scrubTip = this.el['scrub-tip'];
-    scrub.addEventListener('pointerdown', () => { this.scrubbing = true; });
-    scrub.addEventListener('pointerup', () => { this.scrubbing = false; });
-    scrub.addEventListener('pointercancel', () => { this.scrubbing = false; });
-    scrub.addEventListener('input', () => this.cb.onScrub(scrub.value / 1000));
+    scrub.addEventListener('pointerdown', (e) => {
+      this.scrubbing = true;
+      scrub.setPointerCapture(e.pointerId);
+    });
+    scrub.addEventListener('lostpointercapture', () => {
+      if (!this.scrubbing) return;
+      this.scrubbing = false;
+      this.cb.onScrub(scrub.value / 1000);
+      scrubTip.classList.add('hidden');
+    });
+    scrub.addEventListener('input', () => {
+      const frac = scrub.value / 1000;
+      if (!this.scrubbing) this.cb.onScrub(frac);
+      else {
+        drawHistogram(this.el['hist-canvas'], this.histBuckets, frac);
+        this.el['time-cur'].textContent = fmtDur(frac * this._playbackDuration);
+      }
+    });
     scrub.addEventListener('pointermove', (e) => {
       if (!this._playbackDuration) return;
       const rect = scrub.getBoundingClientRect();
       if (rect.width <= 0) return;
       const frac = Math.min(Math.max((e.clientX - rect.left) / rect.width, 0), 1);
-      scrubTip.textContent = fmtDur(frac * this._playbackDuration);
+      const h = this.histBuckets;
+      const i = Math.min(h.n - 1, Math.floor(frac * h.n));
+      scrubTip.textContent = `${fmtDur(frac * this._playbackDuration)} · ${h.totals[i]} pkts`
+        + (h.tickRst[i] ? ' · RST' : '') + (h.tickDns[i] ? ' · DNS error' : '');
       scrubTip.style.left = `${(frac * 100).toFixed(2)}%`;
       scrubTip.classList.remove('hidden');
     });
@@ -109,8 +130,16 @@ export class UI {
 
     window.addEventListener('resize', () => { this._histDirty = true; });
 
+    // Keep Space as the playback shortcut after a pointer click. Tabbing
+    // to a button should still allow native keyboard activation.
+    let keyboardFocus = false;
+    document.addEventListener('pointerdown', () => { keyboardFocus = false; });
     document.addEventListener('keydown', (e) => {
-      if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+      if (e.code === 'Tab') keyboardFocus = true;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.code !== 'Escape' &&
+          !(e.target === scrub && e.code === 'Space')) return;
+      if (e.code === 'Space' && e.target.tagName === 'BUTTON' && keyboardFocus) return;
       if (e.code === 'Space') { e.preventDefault(); this.cb.onPlayToggle(); }
       else if (e.code === 'Escape') { this.cb.onClearSelection?.(); }
       else if (e.code === 'KeyH') { this.toggleSidebar(); }
@@ -148,7 +177,14 @@ export class UI {
       const row = this.el[id]?.parentElement;
       if (!row) continue;
       row.classList.add('cursor-pointer', 'hover:bg-slate-800/60', 'rounded', 'px-1', '-mx-1');
-      row.title = 'click for recent evidence';
+      row.title = 'Select to view recent evidence';
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.onkeydown = (e) => {
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault(); e.stopPropagation(); row.click();
+        }
+      };
       row.addEventListener('click', () => this.cb.onHealthClick(kind, title));
     }
     this.el['status-pill'].addEventListener('click', () => this.cb.onStatusClick());
@@ -163,6 +199,7 @@ export class UI {
   /** Toggle visibility of the left stats sidebar. */
   toggleSidebar(force) {
     this._sidebarOpen = typeof force === 'boolean' ? force : !this._sidebarOpen;
+    if (this._sidebarOpen && this.compact.matches) this.cb.onClearSelection();
     this.el['stats-panel'].classList.toggle('hidden', !this._sidebarOpen);
     const b = this.el['btn-sidebar'];
     b.setAttribute('aria-pressed', String(this._sidebarOpen));
@@ -183,6 +220,8 @@ export class UI {
 
   /** Freeze-frame indicator for live mode. */
   setFrozen(frozen) {
+    this.el.freeze.textContent = frozen ? '▶ Resume' : 'Ⅱ Freeze';
+    this.el.freeze.setAttribute('aria-pressed', String(frozen));
     this.el['frozen-pill'].classList.toggle('hidden', !frozen);
   }
 
@@ -217,6 +256,7 @@ export class UI {
       <div class="badge bg-slate-200/10 text-slate-100 mb-2">${esc(title)}</div>
       ${hint ? `<p class="text-slate-400 mb-2 leading-relaxed">${esc(hint)}</p>` : ''}
       ${rows}`;
+    if (this.compact.matches) this.toggleSidebar(false);
     this.el['detail-panel'].classList.remove('hidden');
   }
 
@@ -233,13 +273,17 @@ export class UI {
       <div class="text-slate-400">🚨 Breakdowns on the shoulder = failures
         (<span class="text-amber-300">no answer</span> ·
         <span style="color:${hex(FAIL_RED)}">refused / bad name</span>) — repeats grow them; click for the story</div>
-      <div class="text-slate-500 mt-1">right side → inbound · left side → outbound · ×N road-train = burst · lane glow = load</div>
+      <div class="text-slate-500 mt-1">cyan edge → inbound · pink edge → outbound · ×N road-train = burst · lane glow = load</div>
       <div class="text-slate-500">⏱ same-lane spacing = real inter-arrival timing · click a vehicle or talker to spotlight</div>`);
     this.el['legend-list'].innerHTML = rows.join('');
   }
 
   setMode(mode) {
     const live = mode === 'live';
+    this.mode = mode;
+    this.el.freeze.hidden = !live;
+    this.el['tab-live'].setAttribute('aria-pressed', String(live));
+    this.el['tab-pcap'].setAttribute('aria-pressed', String(!live));
     this.el['tab-live'].className = `px-3.5 py-1.5 cursor-pointer ${live ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'}`;
     this.el['tab-pcap'].className = `px-3.5 py-1.5 cursor-pointer ${!live ? 'bg-fuchsia-500/20 text-fuchsia-300' : 'text-slate-400 hover:text-slate-200'}`;
     this.el['live-controls'].classList.toggle('hidden', !live);
@@ -250,7 +294,9 @@ export class UI {
 
   setCaptureState(running) {
     const b = this.el['btn-capture'];
-    b.textContent = running ? '■ STOP' : '▶ START';
+    this.el['iface-select'].disabled = running;
+    this.el['bpf-input'].disabled = running;
+    b.textContent = running ? 'Stop' : 'Start';
     b.className = `shrink-0 px-3.5 py-1.5 rounded-md font-bold transition-colors whitespace-nowrap cursor-pointer ${
       running ? 'bg-red-500/90 hover:bg-red-400 text-red-950'
               : 'bg-emerald-500/90 hover:bg-emerald-400 text-emerald-950'}`;
@@ -284,24 +330,26 @@ export class UI {
   }
 
   updatePlayback(pb) {
-    if (!pb.loaded) return;
-    this._playbackDuration = pb.meta.duration || 0;
+    if (!pb.loaded || this.scrubbing) return;
+    this._playbackDuration = pb.meta.end - pb.meta.start;
     // called every frame — skip work only when time, play state, and layout are unchanged
     if (this._lastT === pb.t && this._lastPlaying === pb.playing && !this.scrubbing && !this._histDirty) return;
     this._lastT = pb.t;
     this._lastPlaying = pb.playing;
     this._histDirty = false;
     this.el['btn-play'].textContent = pb.playing ? '❚❚' : '▶';
+    this.el['btn-play'].disabled = this._playbackDuration === 0;
     this.el['btn-play'].setAttribute('aria-label', pb.playing ? 'Pause capture' : 'Play capture');
     this.el['time-cur'].textContent = fmtDur(pb.t - pb.meta.start);
-    this.el['time-total'].textContent = fmtDur(pb.meta.duration);
+    this.el['time-total'].textContent = fmtDur(this._playbackDuration);
+    this.el['scrub'].setAttribute('aria-valuetext', `${this.el['time-cur'].textContent} of ${this.el['time-total'].textContent}`);
     const sec = Math.floor(pb.t);
     if (this._dateSec !== sec) {
       this._dateSec = sec;
       this._dateStr = new Date(sec * 1000).toLocaleDateString();
     }
     this.el['time-abs'].textContent = `${this._dateStr} ${fmtTime(pb.t)}`;
-    if (!this.scrubbing) this.el['scrub'].value = Math.round(pb.progress * 1000);
+    this.el['scrub'].value = Math.round(pb.progress * 1000);
     drawHistogram(this.el['hist-canvas'], this.histBuckets, pb.progress);
   }
 
@@ -388,6 +436,8 @@ export class UI {
     }
     this.el['detail-title'].textContent = heading;
     this.el['detail-body'].innerHTML = html;
+    if (this.mode === 'pcap' && !meta.aggregate) this.addConversation?.(meta.syn ?? meta);
+    if (this.compact.matches) this.toggleSidebar(false);
     this.el['detail-panel'].classList.remove('hidden');
   }
 

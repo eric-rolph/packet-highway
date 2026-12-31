@@ -14,7 +14,12 @@ import { HALF_LEN } from './config.js';
 
 // 1 = overview · 2 = top-down "barcode timeline" · 3 = gate-level view
 const PRESETS = {
-  1: { pos: [118, 88, 205], target: [0, 0, 30] },
+  get 1() {
+    // Portrait screens need a sight line along the median to see both lanes.
+    return window.innerWidth / window.innerHeight < 1
+      ? { pos: [-6, 75, -170], target: [0, 0, 40] }
+      : { pos: [-53, 59, -127], target: [14, 0, 42] };
+  },
   2: { pos: [0, 540, 31], target: [0, 0, 30] },
   3: { pos: [42, 24, 165], target: [0, 12, HALF_LEN + 6] },
 };
@@ -27,8 +32,28 @@ export function createScene(canvas, { onCameraMode } = {}) {
   renderer.toneMappingExposure = 1.15;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x05080f);
-  scene.fog = new THREE.Fog(0x05080f, 320, 900);
+  scene.background = new THREE.Color(0x081528);
+  scene.fog = new THREE.Fog(0x173150, 310, 920);
+  // Horizon haze, fixed to the scene so it follows the orbit camera.
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1100, 48, 32),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false,
+      vertexShader: `varying vec3 ray;
+        void main(){
+          ray = position;
+          gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
+        }`,
+      fragmentShader: `varying vec3 ray;
+        void main(){
+          vec3 d = normalize(ray);
+          float band = exp(-abs(d.y) * 12.);
+          vec3 horizon = mix(vec3(.018,.028,.082), vec3(.035,.105,.19), max(d.z,0.));
+          gl_FragColor = vec4(mix(vec3(.003,.007,.018), horizon, band), 1.);
+        }`,
+    }));
+  sky.renderOrder = -10;
+  sky.frustumCulled = false;
+  scene.add(sky);
 
   // image-based lighting: cheap reflections on car bodies and glass
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -55,7 +80,12 @@ export function createScene(canvas, { onCameraMode } = {}) {
   rim.position.set(-120, 60, -160);
   scene.add(rim);
 
-  const grid = new THREE.GridHelper(1600, 64, 0x16202f, 0x101826);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000),
+    new THREE.MeshBasicMaterial({ color: 0x0c1728 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -1.1;
+  scene.add(ground);
+  const grid = new THREE.GridHelper(1600, 64, 0x284769, 0x1e314c);
   grid.position.y = -0.2;
   scene.add(grid);
 
@@ -90,11 +120,14 @@ export function createScene(canvas, { onCameraMode } = {}) {
   composer.addPass(new OutputPass());
 
   // smooth camera-preset tweens + chase cam + auto-orbit; drag cancels all
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let preset = 1;
   let tween = null;
   let chase = null; // () => vehicle rec | null
   let orbit = null; // {a, r, h} slow cinematic orbit
   controls.addEventListener('start', () => {
     tween = null; chase = null; orbit = null;
+    preset = null;
     onCameraMode?.(null);
   });
 
@@ -103,7 +136,14 @@ export function createScene(canvas, { onCameraMode } = {}) {
     if (!p) return;
     chase = null;
     orbit = null;
+    preset = n;
     onCameraMode?.(n);
+    if (reducedMotion.matches) {
+      tween = null;
+      camera.position.set(...p.pos);
+      controls.target.set(...p.target);
+      return;
+    }
     tween = {
       t0: performance.now(),
       fromPos: camera.position.clone(), toPos: new THREE.Vector3(...p.pos),
@@ -116,6 +156,7 @@ export function createScene(canvas, { onCameraMode } = {}) {
     tween = null;
     orbit = null;
     chase = getter;
+    preset = 4;
     onCameraMode?.(4);
   }
 
@@ -130,6 +171,7 @@ export function createScene(canvas, { onCameraMode } = {}) {
       r: Math.min(Math.max(Math.hypot(dx, dz), 200), 430),
       h: Math.min(Math.max(camera.position.y, 70), 240),
     };
+    preset = 5;
     onCameraMode?.(5);
   }
 
@@ -172,7 +214,9 @@ export function createScene(canvas, { onCameraMode } = {}) {
   }
 
   window.addEventListener('resize', () => {
+    const portrait = camera.aspect < 1;
     camera.aspect = window.innerWidth / window.innerHeight;
+    if (preset === 1 && portrait !== (camera.aspect < 1)) setPreset(1);
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);

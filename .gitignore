@@ -6,3 +6,6 @@ __pycache__/
 .claude/
 .DS_Store
 .pytest_cache/
+
+/tools/offline/node_modules/
+/packet-highway.html

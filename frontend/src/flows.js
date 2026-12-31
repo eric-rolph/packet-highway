@@ -46,6 +46,7 @@ export class FlowTracker {
     this.open.clear();
     this.rtts.length = 0;
     this.log.length = 0;
+    this.nextCleanup = -Infinity;
     this.counts = {
       synSent: 0, synRetries: 0, established: 0,
       halfOpen: 0, refused: 0, resets: 0, retrans: 0,
@@ -114,8 +115,12 @@ export class FlowTracker {
         // kernel retransmit of an unanswered SYN — same attempt, fresh timer
         this.counts.synRetries++;
         existing.t = p.ts;
+        // Keep replay's pending queue ordered by the current deadline.
+        this.pending.delete(key);
+        this.pending.set(key, existing);
         return null;
       }
+      if (this.pending.size >= PENDING_CAP) this.pending.delete(this.pending.keys().next().value);
       const lastFail = this.recentFail.get(key);
       if (lastFail !== undefined && p.ts - lastFail < REFAIL_WINDOW) {
         // OS retry schedules (1,2,4,8,16 s) outlive our timeout; don't count
@@ -125,9 +130,6 @@ export class FlowTracker {
         return null;
       }
       this.counts.synSent++;
-      if (this.pending.size >= PENDING_CAP) {
-        this.pending.delete(this.pending.keys().next().value);
-      }
       this.pending.set(key, { t: p.ts, pkt: p, refail: false });
     } else if (isSynAck) {
       const pend = this.pending.get(rkey);
@@ -167,20 +169,22 @@ export class FlowTracker {
   }
 
   /** Expire unanswered SYNs. Returns half-open events to visualize. */
-  tick(now) {
+  tick(now, ordered = false) {
     const out = [];
     for (const [k, v] of this.pending) {
+      if (ordered && now - v.t <= this.timeoutSec) break;
       if (now - v.t > this.timeoutSec) {
         this.pending.delete(k);
-        this.recentFail.set(k, now);
+        this.recentFail.set(k, v.t + this.timeoutSec);
         if (!v.refail) {
           this.counts.halfOpen++;
           this.pushLog('halfopen', `${v.pkt.dst}:${v.pkt.dport}`, `client ${v.pkt.src}`);
-          out.push({ kind: 'halfopen', syn: v.pkt });
+          out.push({ kind: 'halfopen', syn: v.pkt, at: v.t + this.timeoutSec });
         }
       }
     }
-    if (this.recentFail.size > 500) {
+    if (this.recentFail.size > 500 && now >= this.nextCleanup) {
+      this.nextCleanup = now + 1;
       for (const [k, t] of this.recentFail) {
         if (now - t > REFAIL_WINDOW) this.recentFail.delete(k);
       }

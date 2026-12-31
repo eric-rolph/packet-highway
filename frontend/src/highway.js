@@ -27,11 +27,11 @@ function textSprite(text, color = '#cbd5e1', scale = 1) {
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.shadowColor = color;
-  g.shadowBlur = 18;
+  g.shadowBlur = 6;
   g.fillStyle = color;
   g.fillText(text, 256, 48);
   const tex = new THREE.CanvasTexture(c);
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false });
   const spr = new THREE.Sprite(mat);
   spr.scale.set(36 * scale, 6.75 * scale, 1);
   return spr;
@@ -103,6 +103,43 @@ export function buildHighway(scene) {
     inner.rotation.x = -Math.PI / 2;
     inner.position.set(side * (HIGHWAY.medianWidth / 2 + 0.3), 0.02, 0);
     group.add(inner);
+  }
+
+  // A double stripe of directional arrows in the median follows the two
+  // carriageways. The repeated texture costs one draw call per direction.
+  for (const side of [-1, 1]) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64; canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    ctx.strokeStyle = side > 0 ? '#69e6ff' : '#f495de';
+    ctx.lineWidth = 9;
+    for (const y of [175, 219, 263]) {
+      ctx.beginPath();
+      ctx.moveTo(8, y); ctx.lineTo(32, y + 25); ctx.lineTo(56, y);
+      ctx.stroke();
+    }
+    const map = new THREE.CanvasTexture(canvas);
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.y = 18;
+    const arrows = new THREE.Mesh(new THREE.PlaneGeometry(4, HIGHWAY.length),
+      new THREE.MeshBasicMaterial({ map, transparent: true, opacity: 0.85, depthWrite: false }));
+    arrows.rotation.x = -Math.PI / 2;
+    if (side < 0) arrows.rotation.z = Math.PI;
+    arrows.position.set(side * 2.65, 0.33, 0);
+    group.add(arrows);
+
+    const edge = side * (totalW / 2 - 0.35);
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.1, HIGHWAY.length),
+      new THREE.MeshStandardMaterial({ color: 0x334b64, metalness: 0.55, roughness: 0.42 }));
+    rail.position.set(edge, 0.55, 0);
+    group.add(rail);
+    const studs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.82, 0.5, 2.7),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(side > 0 ? 0x4ae4ff : 0xff80ca).multiplyScalar(2.1) }), 40);
+    const m = new THREE.Matrix4();
+    for (let i = 0; i < studs.count; i++) {
+      studs.setMatrixAt(i, m.makeTranslation(edge, 1.35, (i - 19.5) * HIGHWAY.length / 40));
+    }
+    group.add(studs);
   }
 
   // Lane labels live ON the gantries (like real overhead signage) instead of
@@ -190,8 +227,8 @@ export function buildHighway(scene) {
     const beam = new THREE.Mesh(new THREE.BoxGeometry(totalW + 10, 2.6, 2.6), postMat);
     beam.position.y = 26;
     arch.add(beam);
-    const spr = textSprite(label, color, 1.6);
-    spr.position.set(0, 33, 0);
+    const spr = textSprite(label, color, 2.6);
+    spr.position.set(0, 36, 0);
     arch.add(spr);
     arch.position.z = z;
     group.add(arch);
@@ -204,12 +241,13 @@ export function buildHighway(scene) {
   const windowGeoms = [];
   const cityMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 });
   const warm = new THREE.Color(0xffd9a0), cool = new THREE.Color(0x9fd8ff);
-  for (let i = 0; i < 46; i++) {
-    const w = 6 + rng() * 14, h = 8 + rng() * 46, d = 6 + rng() * 14;
-    const bx = (rng() - 0.5) * totalW * 2.6, bz = HALF_LEN + 40 + rng() * 130;
+  for (let i = 0; i < 100; i++) {
+    const w = 9 + rng() * 17, d = 9 + rng() * 16;
+    const bx = (rng() - 0.5) * totalW * 5.5, bz = HALF_LEN + 44 + rng() * 165;
+    const h = 8 + rng() ** 2 * (Math.abs(bx) > 75 ? 91 : 48);
     const g = new THREE.BoxGeometry(w, h, d);
     g.translate(bx, h / 2, bz);
-    const shade = 0.05 + rng() * 0.07;
+    const shade = 0.012 + rng() * 0.028;
     const col = new THREE.Color(shade, shade * 1.3, shade * 2.2);
     const n = g.attributes.position.count;
     const colors = new Float32Array(n * 3);
@@ -221,7 +259,7 @@ export function buildHighway(scene) {
     const rows = Math.max(Math.floor(h / 3.2), 1);
     for (let r = 0; r < rows; r++) {
       for (let cidx = 0; cidx < cols; cidx++) {
-        if (rng() > 0.42) continue; // most windows dark
+        if (rng() > 0.29) continue; // most windows dark
         const wg = new THREE.PlaneGeometry(0.95, 1.35);
         wg.rotateY(Math.PI);
         wg.translate(

@@ -65,6 +65,7 @@ export class TrafficController {
 
     // per-lane utilization glow: bursts read as literal lane heat
     this.laneLoad = new Map();  // `${lane}|${dir}` -> decaying packet count
+    this.lastLoad = new Map();
     this.glow = [];
     for (const lane of LANES) {
       for (const dirKey of ['in', 'out']) {
@@ -101,14 +102,16 @@ export class TrafficController {
   roomIn(laneKey, sub, len) {
     const tail = this.tails.get(`${laneKey}|${sub}`);
     if (!tail || tail.gone) return true;
-    const spawnZ = -tail.dirSign * (HALF_LEN + 4);
-    return (tail.z - spawnZ) * tail.dirSign >= (tail.len + len) / 2 + GAP_BUFFER;
+    const gap = tail.arrival == null
+      ? tail.z * tail.dirSign + HALF_LEN + 4
+      : (this.captureTime - tail.arrival) * tail.speed;
+    return gap >= (tail.len + len) / 2 + GAP_BUFFER;
   }
 
   schedule(pkt) {
     const lane = laneFor(pkt);
     const key = `${lane}|${pkt.dir}`;
-    this.laneLoad.set(key, (this.laneLoad.get(key) ?? 0) + 1);
+    this.laneLoad.set(key, this.decayedLoad(key, 0) + 1);
     const agg = this.pendingAgg.get(key);
     if (agg) {
       this.addToAgg(agg, pkt); // a burst is in progress — join it
@@ -162,14 +165,17 @@ export class TrafficController {
     const dirSign = dirKey === 'in' ? 1 : -1;
     const center = this.laneX[lane][dirKey];
     const speed = LANE_SPEED[lane];
+    // Repeated visits to a packet should preserve its lateral placement.
+    const jitter = this.captureTime == null ? Math.random()
+      : hash01(`${laneKey}/${meta.id ?? meta.tsFirst}`);
 
     if (type === 'drone') {
       // airborne: altitude separation, no sub-lane bookkeeping needed —
       // same lane speed still means drones never overlap their own kind
       // longitudinally if spawned apart; altitude varies the rest
       const rec = this.pools.drone.spawn({
-        x: center + (Math.random() - 0.5) * 2.4, dirSign, speed, color, scaleL, meta,
-        len: spec.len, yBase: 3.0 + Math.random() * 2.4,
+        x: center + (jitter - 0.5) * 2.4, dirSign, speed, color, scaleL, meta,
+        len: spec.len, yBase: 3.0 + (jitter * 13 % 1) * 2.4,
       });
       this.afterSpawn(this.pools.drone, rec, lane, dirKey, -1);
       return rec;
@@ -178,7 +184,7 @@ export class TrafficController {
     const sub = this.pickSub(laneKey, len);
     if (sub === -1) return null;
     const rec = this.pools[type].spawn({
-      x: sublaneX(center, dirKey, sub) + (Math.random() - 0.5) * 0.7,
+      x: sublaneX(center, dirKey, sub) + (jitter - 0.5) * 0.7,
       dirSign, speed, color, scaleL, meta, len: spec.len, yBase: 0,
       beaconColor,
     });
@@ -193,7 +199,11 @@ export class TrafficController {
     rec.dir = dirKey;
     rec.sub = sub;
     this.spawned++;
-    if (this.highlightKey) pool.tint(rec.idx, this.displayColor(rec));
+    if (this.captureTime != null) {
+      rec.arrival = this.captureTime;
+      rec.bobPhase = rec.x;
+    }
+    if (this.highlight) pool.tint(rec.idx, this.displayColor(rec));
   }
 
   spawnVehicle(pkt, lane = laneFor(pkt)) {
@@ -253,7 +263,7 @@ export class TrafficController {
     const dirSign = syn.dir === 'in' ? 1 : -1;
     const side = syn.dir === 'in' ? 1 : -1;
     this.flares.spawn({
-      x: side * this.shoulderX,
+      at: this.captureTime, x: side * this.shoulderX,
       z: dirSign * HALF_LEN * (0.12 + 0.76 * hash01(key)), // stable per target
       color: event.kind === 'refused' ? FAIL_RED : 0xfbbf24,
       meta: { flowEvent: event.kind, syn, rst: event.rst ?? null },
@@ -273,7 +283,7 @@ export class TrafficController {
     const color = event.kind === 'nxdomain' ? FAIL_RED
       : event.kind === 'servfail' ? (FAIL_RED === 0xef4444 ? 0xf43f5e : FAIL_RED) : 0xfbbf24;
     this.flares.spawn({
-      x: side * this.shoulderX,
+      at: this.captureTime, x: side * this.shoulderX,
       z: dirSign * HALF_LEN * (0.12 + 0.76 * hash01(key)),
       color,
       meta: { flowEvent: event.kind, dns: true, query: event.query, resp: event.resp, syn: ref },
@@ -298,7 +308,7 @@ export class TrafficController {
     let match = false;
     if (m) {
       if (m.aggregate) {
-        match = type === 'host' && (m.samples?.some((s) => s.src === key || s.dst === key) ?? false);
+        match = m.samples.some((s) => type === 'flow' ? flowKeyOf(s) === key : s.src === key || s.dst === key);
       } else if (type === 'flow') {
         match = flowKeyOf(m) === key;
       } else {
@@ -306,6 +316,29 @@ export class TrafficController {
       }
     }
     return match ? rec.baseColor : dimColor(rec.baseColor);
+  }
+
+  // Synthetic history uses capture timestamps. Continue the same vehicles
+  // on the monotonic live clock with their current positions and flare ages.
+  resumeLive(t, now) {
+    this.captureTime = null;
+    for (const pool of Object.values(this.pools)) {
+      for (const rec of pool.active.values()) {
+        rec.arrival = null;
+        rec.born = t - 0.25;
+      }
+    }
+    for (const rec of this.flares.active.values()) {
+      rec.born = t - (now - rec.born);
+    }
+  }
+
+  decayedLoad(key, dt) {
+    if (this.captureTime != null) {
+      dt = this.captureTime - (this.lastLoad.get(key) ?? this.captureTime);
+      this.lastLoad.set(key, this.captureTime);
+    }
+    return (this.laneLoad.get(key) ?? 0) * Math.exp(-dt / 1.5);
   }
 
   update(dt, t) {
@@ -316,7 +349,7 @@ export class TrafficController {
       if (i > 0) for (const { pkt } of this.queue.splice(0, i)) this.schedule(pkt);
       if (this.queue.length > 4000) this.queue.length = 0; // backgrounded tab — drop stale spawns
     }
-    this.flushAggs();
+    if (this.captureTime == null) this.flushAggs();
     for (const pool of Object.values(this.pools)) pool.update(dt, t);
     this.flares.update(dt, t);
 
@@ -331,15 +364,16 @@ export class TrafficController {
     }
 
     // lane glow follows a decaying per-lane packet rate
-    const decay = Math.exp(-dt / 1.5);
     for (const g of this.glow) {
-      const v = (this.laneLoad.get(g.key) ?? 0) * decay;
+      const v = this.decayedLoad(g.key, dt);
       this.laneLoad.set(g.key, v);
       g.mat.opacity = Math.min(v / 60, 1) * 0.35;
     }
   }
 
   clear() {
+    this.captureTime = null;
+    this.aggregatedPkts = this.spawned = 0;
     this.queue.length = 0;
     this.tails.clear();
     this.lastSub.clear();
@@ -347,6 +381,7 @@ export class TrafficController {
     this.highlight = null;
     for (const li of this.labeled.keys()) this.labels.release(li);
     this.labeled.clear();
+    this.lastLoad.clear();
     this.laneLoad.clear();
     for (const g of this.glow) g.mat.opacity = 0;
     for (const pool of Object.values(this.pools)) pool.clear();
