@@ -7,7 +7,7 @@ import { FlowTracker } from '../frontend/src/flows.js';
 import { DnsTracker } from '../frontend/src/dns.js';
 import { flowKeyOf } from '../frontend/src/config.js';
 import { filterPackets } from '../frontend/src/explorer.js';
-import { fmtDur } from '../frontend/src/ui.js';
+import { fmtDur, wiresharkFilterFor } from '../frontend/src/ui.js';
 import { computeBuckets } from '../frontend/src/histogram.js';
 
 const syn = {
@@ -160,4 +160,33 @@ test('sparse 50,000-packet capture keeps full totals and only the current graph 
   assert.equal(stats.buckets.size, 60);
   assert.equal(stats.snapshot(50099).protoDist[0].pkts, 60);
   assert(traffic.seen.length <= 16);
+});
+
+test('setTheme updates palette, FAIL_RED, and LEGEND live in place without reload', async () => {
+  const cfg = await import('../frontend/src/config.js');
+  const prevTheme = cfg.THEME;
+  try {
+    cfg.setTheme('colorblind');
+    assert.equal(cfg.THEME, 'colorblind');
+    assert.equal(cfg.FAIL_RED, 0xd55e00);
+    assert.equal(cfg.PROTO_COLORS.HTTPS, 0x0072b2);
+    assert.equal(cfg.LEGEND.at(-1).css, '#d55e00');
+    assert.match(cfg.LEGEND.at(-1).text, /vermillion/i);
+
+    cfg.setTheme('night');
+    assert.equal(cfg.THEME, 'night');
+    assert.equal(cfg.FAIL_RED, 0xef4444);
+    assert.equal(cfg.PROTO_COLORS.HTTPS, 0x10b981);
+    assert.equal(cfg.LEGEND.at(-1).css, '#ef4444');
+    assert.match(cfg.LEGEND.at(-1).text, /red/i);
+  } finally {
+    cfg.setTheme(prevTheme);
+  }
+});
+
+test('wiresharkFilterFor emits symmetric bidirectional ports for inbound & outbound packets', () => {
+  const f = wiresharkFilterFor({
+    transport: 'TCP', src: '140.82.114.4', dst: '192.168.1.42', sport: 443, dport: 51234,
+  });
+  assert.equal(f, 'tcp && ip.addr == 140.82.114.4 && ip.addr == 192.168.1.42 && tcp.port == 443 && tcp.port == 51234');
 });

@@ -41,8 +41,10 @@ export class StatsEngine {
     b.protos.set(p.proto, pr);
     for (const ip of [p.src, p.dst]) { // both endpoints: flooded receivers chart too
       if (!ip) continue;
-      const tk = b.talkers.get(ip) ?? { bytes: 0, pkts: 0 };
-      tk.bytes += p.size; tk.pkts++;
+      const tk = b.talkers.get(ip) ?? { bytes: 0, bytesIn: 0, bytesOut: 0, pkts: 0 };
+      tk.bytes += p.size;
+      if (p.dir === 'in') tk.bytesIn += p.size; else tk.bytesOut += p.size;
+      tk.pkts++;
       b.talkers.set(ip, tk);
     }
   }
@@ -79,13 +81,19 @@ export class StatsEngine {
         laneSeries[col * N_LANES + (LANE_IDX[PROTO_LANE[proto] ?? 'OTHER'] ?? N_LANES - 1)] += v.bytes;
       }
       for (const [ip, v] of b.talkers) {
-        const agg = talkers.get(ip) ?? { bytes: 0, pkts: 0 };
-        agg.bytes += v.bytes; agg.pkts += v.pkts;
+        const agg = talkers.get(ip) ?? { bytes: 0, bytesIn: 0, bytesOut: 0, pkts: 0 };
+        agg.bytes += v.bytes;
+        agg.bytesIn += v.bytesIn ?? 0;
+        agg.bytesOut += v.bytesOut ?? 0;
+        agg.pkts += v.pkts;
         talkers.set(ip, agg);
       }
     }
     if (pps === 0) pps = this.buckets.get(nowSec)?.pkts ?? 0; // first second of a stream
 
+    const sortedTalkers = [...talkers.entries()]
+      .map(([ip, v]) => ({ ip, ...v }))
+      .sort((a, b) => b.bytes - a.bytes);
     const totalWinPkts = winPkts || 1;
     return {
       bpsIn: (bwIn / 2) * 8,
@@ -98,10 +106,8 @@ export class StatsEngine {
       protoDist: [...protos.entries()]
         .map(([proto, v]) => ({ proto, ...v, frac: v.pkts / totalWinPkts }))
         .sort((a, b) => b.pkts - a.pkts),
-      topTalkers: [...talkers.entries()]
-        .map(([ip, v]) => ({ ip, ...v }))
-        .sort((a, b) => b.bytes - a.bytes)
-        .slice(0, 5),
+      topTalkers: sortedTalkers.slice(0, 5),
+      allTalkers: sortedTalkers.slice(0, 12),
       buckets: series,
       laneSeries,
     };

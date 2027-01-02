@@ -71,6 +71,18 @@ export class LiveSource {
     this.h.onClose();
   }
 
+  setScenario(id) {
+    this.localDemo?.setScenario(id);
+  }
+
+  setIntensity(mult) {
+    this.localDemo?.setIntensity(mult);
+  }
+
+  injectIncident(id) {
+    this.localDemo?.injectIncident(id);
+  }
+
   get running() {
     return (!!this.localDemo && this.localDemo.running) ||
            (!!this.ws && this.ws.readyState <= WebSocket.OPEN);

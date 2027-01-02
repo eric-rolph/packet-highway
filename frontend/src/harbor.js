@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ATMOSPHERES } from './config.js';
 
 // Render in linear space. The composer handles bloom and the output transform.
 const noise = `
@@ -15,47 +16,60 @@ const noise = `
   }
 `;
 
-function sky() {
-  const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(1100, 48, 32),
-    new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      vertexShader: `varying vec3 ray;
-        void main() {
-          ray = position;
-          gl_Position = projectionMatrix * vec4(mat3(viewMatrix)*position,1.);
-        }`,
-      fragmentShader: `varying vec3 ray;
-        ${noise}
-        void main() {
-          vec3 d = normalize(ray);
-          float h = max(d.y,0.);
-          float glow = pow(max(d.z,0.),5.);
-          vec3 horizon = mix(vec3(.18,.135,.29),vec3(1.25,.34,.18),glow);
-          vec3 sky = mix(horizon,vec3(.054,.05,.165),smoothstep(.0,.17,h));
-          sky = mix(sky,vec3(.005,.012,.05),smoothstep(.12,.39,h));
-          vec2 uv = d.xz/(h+.05)*vec2(.65,1.6);
-          float clouds = valueNoise(uv)+.4*valueNoise(uv*3.)+.19*valueNoise(uv*7.);
-          sky += vec3(.23,.075,.055)*smoothstep(.84,1.25,clouds)*exp(-h*7.);
-          float r = distance(d,normalize(vec3(.048,.157,1.)));
-          sky += vec3(.45,.23,.16)*exp(-r*16.);
-          sky += vec3(1.8,1.28,.8)*(1.-smoothstep(.029,.031,r));
-          gl_FragColor = vec4(sky,1.);
-        }`,
-    }),
-  );
+function sky(initial) {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uHorizonA: { value: new THREE.Vector3(...initial.horizonA) },
+      uHorizonB: { value: new THREE.Vector3(...initial.horizonB) },
+      uMid: { value: new THREE.Vector3(...initial.mid) },
+      uZenith: { value: new THREE.Vector3(...initial.zenith) },
+      uCloud: { value: new THREE.Vector3(...initial.cloud) },
+      uSunColor: { value: new THREE.Vector3(...initial.sun) },
+      uSunGlow: { value: new THREE.Vector3(...initial.sunGlow) },
+      uSunInt: { value: initial.sunInt },
+    },
+    vertexShader: `varying vec3 ray;
+      void main() {
+        ray = position;
+        gl_Position = projectionMatrix * vec4(mat3(viewMatrix)*position,1.);
+      }`,
+    fragmentShader: `varying vec3 ray;
+      uniform float uTime, uSunInt;
+      uniform vec3 uHorizonA, uHorizonB, uMid, uZenith, uCloud, uSunColor, uSunGlow;
+      ${noise}
+      void main() {
+        vec3 d = normalize(ray);
+        float h = max(d.y,0.);
+        float glow = pow(max(d.z,0.),5.);
+        vec3 horizon = mix(uHorizonA,uHorizonB,glow);
+        vec3 sky = mix(horizon,uMid,smoothstep(.0,.17,h));
+        sky = mix(sky,uZenith,smoothstep(.12,.39,h));
+        vec2 drift = vec2(uTime * 0.012, uTime * 0.004);
+        vec2 uv = d.xz/(h+.05)*vec2(.65,1.6) + drift;
+        float clouds = valueNoise(uv)+.4*valueNoise(uv*3. - drift*.6)+.19*valueNoise(uv*7.);
+        sky += uCloud*smoothstep(.84,1.25,clouds)*exp(-h*7.);
+        float r = distance(d,normalize(vec3(.048,.157,1.)));
+        sky += uSunGlow*exp(-r*16.)*uSunInt;
+        sky += uSunColor*(1.-smoothstep(.029,.031,r))*uSunInt;
+        gl_FragColor = vec4(sky,1.);
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(1100, 48, 32), mat);
   mesh.renderOrder = -10;
   mesh.frustumCulled = false;
-  return mesh;
+  return { mesh, mat };
 }
 
 // A different window grid, banding, light temperature and crown on each
 // building. Derivatives fade windows to their average at orbital distances.
-function skyline() {
+function skyline(initialFog) {
   let seed = 73;
   const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const blocks = [];
+  const beacons = [];
   function tower(x, z, distant) {
     const w = 10 + rand() * 21,
       d = 13 + rand() * 16;
@@ -63,7 +77,10 @@ function skyline() {
     blocks.push([x, h / 2 - 12, z, w, h, d]);
     if (h > 60) {
       blocks.push([x, h - 9, z, w * 0.73, 6, d * 0.75]);
-      if (rand() > 0.5) blocks.push([x, h + 4, z, 1.2, 21, 1.2]);
+      if (rand() > 0.5) {
+        blocks.push([x, h + 4, z, 1.2, 21, 1.2]);
+        beacons.push([x, h + 14.8, z, rand() * Math.PI * 2]);
+      }
     }
   }
   for (const side of [-1, 1]) {
@@ -73,7 +90,11 @@ function skyline() {
     }
     for (let j = -9; j <= 9; j++) tower(side * (293 + rand() * 116), j * 39, false);
   }
+  const fogColor = new THREE.Color(initialFog);
   const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uFogTint: { value: new THREE.Vector3(fogColor.r, fogColor.g, fogColor.b) },
+    },
     vertexShader: `
       varying vec2 wall;
       varying vec3 info;
@@ -91,6 +112,7 @@ function skyline() {
       varying vec2 wall;
       varying vec3 info;
       varying float depth;
+      uniform vec3 uFogTint;
       ${noise}
       void main() {
         float id = floor(info.x);
@@ -110,7 +132,7 @@ function skyline() {
           if (info.z > -1. && style>.61) c += light*.72;
           if (info.z > -1. && style<.07) c += vec3(1.,.019,.06);
         }
-        c = mix(c,vec3(.25,.13,.22),.79*smoothstep(288.,835.,depth));
+        c = mix(c,uFogTint*.9,.79*smoothstep(288.,835.,depth));
         gl_FragColor = vec4(c,1.);
       }`,
   });
@@ -118,36 +140,121 @@ function skyline() {
   blocks.forEach(([x, y, z, w, h, d], i) =>
     mesh.setMatrixAt(i, new THREE.Matrix4().makeScale(w, h, d).setPosition(x, y, z)),
   );
-  return mesh;
+
+  // Subtle aviation warning beacons atop skyline spires
+  const beaconPos = new Float32Array(beacons.length * 3);
+  const beaconPhase = new Float32Array(beacons.length);
+  beacons.forEach(([x, y, z, ph], i) => {
+    beaconPos[i * 3] = x;
+    beaconPos[i * 3 + 1] = y;
+    beaconPos[i * 3 + 2] = z;
+    beaconPhase[i] = ph;
+  });
+  const bGeo = new THREE.BufferGeometry();
+  bGeo.setAttribute('position', new THREE.BufferAttribute(beaconPos, 3));
+  bGeo.setAttribute('aPhase', new THREE.BufferAttribute(beaconPhase, 1));
+  const beaconMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `
+      attribute float aPhase;
+      uniform float uTime;
+      varying float vPulse;
+      void main() {
+        float w = 0.5 + 0.5 * sin(uTime * 1.9 + aPhase);
+        vPulse = smoothstep(0.55, 0.98, w);
+        vec4 mv = modelViewMatrix * vec4(position, 1.);
+        gl_PointSize = clamp(240. / max(-mv.z, 20.), 2.5, 6.5) * (0.7 + 0.6 * vPulse);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying float vPulse;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        float core = smoothstep(0.5, 0.08, d);
+        gl_FragColor = vec4(vec3(1.4, 0.24, 0.22) * core * (0.22 + 0.85 * vPulse), core * vPulse);
+      }`,
+  });
+  const beaconPoints = new THREE.Points(bGeo, beaconMat);
+  beaconPoints.raycast = () => {};
+
+  return { mesh, mat, beaconPoints, beaconMat };
 }
 
-function water() {
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(3000, 3000),
-    new THREE.ShaderMaterial({
-      vertexShader: `varying vec3 world;
+function water(initial) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uDeep: { value: new THREE.Vector3(...initial.deep) },
+      uReflA: { value: new THREE.Vector3(...initial.reflA) },
+      uReflB: { value: new THREE.Vector3(...initial.reflB) },
+      uSun: { value: new THREE.Vector3(...initial.sun) },
+    },
+    vertexShader: `varying vec3 world;
       void main(){
         world = (modelMatrix * vec4(position,1.)).xyz;
         gl_Position = projectionMatrix * viewMatrix * vec4(world,1.);
       }`,
-      fragmentShader: `varying vec3 world;
+    fragmentShader: `varying vec3 world;
+      uniform float uTime;
+      uniform vec3 uDeep, uReflA, uReflB, uSun;
       ${noise}
       void main() {
         vec3 d = normalize(world-cameraPosition);
-        float wave = valueNoise(world.xz*vec2(.28,1.3));
-        float stripe = valueNoise(world.zx*vec2(.016,.058)+wave*.19);
-        vec3 reflection = mix(vec3(.065,.19,.38),vec3(.54,.15,.11),stripe);
-        vec3 bay = vec3(.006,.021,.057)+reflection*wave*pow(stripe,4.);
-        bay += vec3(.24,.1,.064)*pow(max(d.z,0.),8.)*wave;
-        gl_FragColor = vec4(mix(bay,vec3(.01,.017,.05),smoothstep(.35,1.,-d.y)),1.);
+        vec2 t1 = vec2(uTime * 0.22, -uTime * 0.14);
+        vec2 t2 = vec2(-uTime * 0.05, uTime * 0.08);
+        float wave = valueNoise(world.xz*vec2(.28,1.3) + t1);
+        float wave2 = valueNoise(world.xz*vec2(.14,.62) - t1*.6);
+        float w = mix(wave, wave2, 0.35);
+        float stripe = valueNoise(world.zx*vec2(.016,.058)+w*.19+t2);
+        vec3 reflection = mix(uReflA,uReflB,stripe);
+        vec3 bay = uDeep+reflection*w*pow(stripe,4.);
+        bay += uSun*pow(max(d.z,0.),8.)*w;
+        // Subtle cyan (+X) and pink (-X) bridge rail reflections on the water
+        float cyanPool = exp(-pow((world.x - 76.) / 58., 2.)) * smoothstep(390., 120., abs(world.z));
+        float pinkPool = exp(-pow((world.x + 76.) / 58., 2.)) * smoothstep(390., 120., abs(world.z));
+        bay += vec3(0.06, 0.32, 0.45) * cyanPool * (0.28 + 0.72 * w) * 0.45;
+        bay += vec3(0.45, 0.09, 0.32) * pinkPool * (0.28 + 0.72 * w) * 0.45;
+        gl_FragColor = vec4(mix(bay,uDeep*.85,smoothstep(.35,1.,-d.y)),1.);
       }`,
-    }),
-  );
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = -12;
-  return mesh;
+  return { mesh, mat };
 }
 
 export function addHarbor(scene) {
-  scene.add(sky(), skyline(), water());
+  const init = ATMOSPHERES.twilight;
+  const s = sky(init.sky);
+  const c = skyline(init.fog);
+  const w = water(init.water);
+  scene.add(s.mesh, c.mesh, c.beaconPoints, w.mesh);
+
+  return {
+    update(_dt, t) {
+      s.mat.uniforms.uTime.value = t;
+      w.mat.uniforms.uTime.value = t;
+      c.beaconMat.uniforms.uTime.value = t;
+    },
+    setAtmosphere(name) {
+      const a = ATMOSPHERES[name] ?? ATMOSPHERES.twilight;
+      s.mat.uniforms.uHorizonA.value.set(...a.sky.horizonA);
+      s.mat.uniforms.uHorizonB.value.set(...a.sky.horizonB);
+      s.mat.uniforms.uMid.value.set(...a.sky.mid);
+      s.mat.uniforms.uZenith.value.set(...a.sky.zenith);
+      s.mat.uniforms.uCloud.value.set(...a.sky.cloud);
+      s.mat.uniforms.uSunColor.value.set(...a.sky.sun);
+      s.mat.uniforms.uSunGlow.value.set(...a.sky.sunGlow);
+      s.mat.uniforms.uSunInt.value = a.sky.sunInt;
+      const fc = new THREE.Color(a.fog);
+      c.mat.uniforms.uFogTint.value.set(fc.r, fc.g, fc.b);
+      w.mat.uniforms.uDeep.value.set(...a.water.deep);
+      w.mat.uniforms.uReflA.value.set(...a.water.reflA);
+      w.mat.uniforms.uReflB.value.set(...a.water.reflB);
+      w.mat.uniforms.uSun.value.set(...a.water.sun);
+    },
+  };
 }

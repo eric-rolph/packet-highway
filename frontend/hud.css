@@ -34,8 +34,67 @@
 #overlay #live-controls:has(select:disabled) #btn-capture { background: #2c202c; color: #ffa4b1; border: 1px solid #633340; }
 .standalone :is(#bpf-input,#iface-select) { display: none; }
 .standalone #live-controls::before { content: "Demo traffic"; color: var(--quiet); }
-#overlay #tools button { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; }
-#tools svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+#overlay #tools button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; }
+#overlay #tools button[aria-pressed=true] {
+  border-color: rgba(102, 229, 246, 0.55);
+  background: rgba(102, 229, 246, 0.16);
+  color: var(--ice);
+}
+#tools svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+#scenario-select, #rate-select { height: 33px; border-radius: 7px; }
+#radar-card:not([hidden]) {
+  width: 296px;
+  padding: 10px 10px 8px;
+  margin-right: auto;
+}
+#radar-canvas { display: block; width: 100%; height: 212px; border-radius: 8px; background: rgba(4, 10, 20, 0.72); border: 1px solid rgba(42, 64, 86, 0.65); }
+.kbd {
+  display: inline-block; padding: 1px 5px; border-radius: 4px;
+  background: #132238; border: 1px solid #355070; color: #ecf4ff;
+  font: 600 10px/1.3 var(--mono);
+}
+.anatomy-strip { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 8px; }
+.anatomy-pill {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 2px 6px; border-radius: 5px; font: 600 10px/1.2 var(--mono);
+  background: #13253a; border: 1px solid #2b4561; color: #d5e6f8;
+}
+.detail-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.detail-actions button {
+  flex: 1; min-width: 110px; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid var(--edge); background: var(--surface); color: var(--ice);
+  font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.detail-actions button:hover { background: #1c445d; color: #fff; }
+.proto-row { cursor: pointer; border-radius: 4px; padding: 1px 4px; margin: 0 -4px; transition: background .15s; }
+.proto-row:hover { background: rgba(30, 41, 59, 0.65); }
+.proto-row[data-active=true] { background: rgba(34, 211, 238, 0.16); outline: 1px solid rgba(34, 211, 238, 0.45); }
+#btn-live-inspect { height: 33px; padding: 0 9px; font-size: 11px; }
+#x-refresh { padding: 3px 7px; font-size: 12px; margin-left: auto; }
+.hex-dump {
+  margin-top: 8px; border: 1px solid rgba(42, 64, 86, 0.7); border-radius: 7px;
+  background: rgba(4, 10, 20, 0.85); padding: 6px 8px;
+}
+.hex-dump summary { cursor: pointer; font-size: 11px; font-weight: 600; color: #9ec5e6; user-select: none; }
+.hex-legend { display: flex; gap: 8px; font: 600 9px/1.2 var(--mono); margin: 5px 0 4px; color: #95aac4; }
+.hex-pre {
+  font: 10px/1.45 var(--mono); overflow-x: auto; white-space: pre;
+  color: #cbd5e1; margin: 0; user-select: text;
+}
+.hx-l2 { color: #94a3b8; }
+.hx-l3 { color: #67e8f9; }
+.hx-l4 { color: #fcd34d; }
+.hx-l7 { color: #6ee7b7; }
+.conv-trace {
+  margin-top: 8px; border-top: 1px solid rgba(42, 64, 86, 0.65); padding-top: 6px;
+}
+.conv-row {
+  display: flex; justify-content: space-between; gap: 6px;
+  font: 10px/1.5 var(--mono); color: #b8cbe0; padding: 1px 0;
+}
+.conv-row.is-cur { color: #fff; font-weight: 700; background: rgba(34, 211, 238, 0.12); border-radius: 3px; padding-inline: 3px; margin-inline: -3px; }
+.standalone #live-controls #scenario-select,
+.standalone #live-controls #rate-select { display: inline-flex; }
 #hud { color: var(--quiet); font-size: 10px; }
 #hud b { font-size: 12px; }
 #hud span { display: inline-flex; gap: 4px; align-items: baseline; }
@@ -89,10 +148,10 @@
 .inspection, #detail-body { overflow-wrap: anywhere; user-select: text; }
 .conversation { display: block; width: 100%; margin: 8px 0; }
 #overlay #scrub-tip { font-size: 11px; }
-@media(max-width: 1250px) {
+@media(max-width: 1380px) {
   #hud span:nth-child(4), #hud span:nth-child(5) { display: none; }
 }
-@media(max-width: 1080px) {
+@media(max-width: 1180px) {
   #overlay #hud { display: none; }
   #overlay header { gap: 8px; flex-wrap: nowrap; }
   #pcap-meta { display: none; }
@@ -102,27 +161,34 @@
     pointer-events: auto;
   }
 }
+@media(max-width: 1024px) {
+  #radar-card:not([hidden]) {
+    position: fixed; left: 12px; bottom: 72px; z-index: 35; width: min(260px, calc(100vw - 24px));
+  }
+}
 @media(max-width: 900px) {
   #overlay header { flex-wrap: wrap; }
-  #live-controls, #pcap-controls { order: 5; width: 100%; }
-  #overlay #live-controls select, #overlay #live-controls input { flex: 1; }
+  #live-controls, #pcap-controls { order: 5; width: 100%; flex-wrap: wrap; }
+  #overlay #live-controls select, #overlay #live-controls input { flex: 1; min-width: 84px; }
+  #rate-select { flex: 0 0 58px !important; }
   #control-bar > span { display: none; }
 }
 @media(max-width: 760px) {
   #overlay header { padding: 8px; margin: 7px 7px 0; }
   .brand { gap: 5px; }
-  .brand h1 { font-size: 15px; }
-  .brand svg { width: 24px; height: 26px; }
-  #overlay nav button { min-width: 0; padding: 6px 9px; }
-  #overlay #tools { margin-left: auto; gap: 4px; }
-  #overlay #tools button { width: 28px; height: 30px; }
+  .brand h1 { font-size: 14px; }
+  .brand svg { width: 22px; height: 24px; }
+  #overlay nav button { min-width: 0; padding: 5px 8px; }
+  #overlay #tools { margin-left: auto; gap: 3px; }
+  #overlay #tools button { width: 26px; height: 28px; }
+  #tools svg { width: 15px; height: 15px; }
   #overlay header > .grow { display: none; }
   #overlay #pcap-controls { justify-content: space-between; gap: 4px; }
   #workspace { padding: 7px; }
   #workspace aside { max-width: 100%; }
   #overlay #explorer { padding: 9px; gap: 7px; }
   #overlay footer { padding: 0 7px 7px; gap: 6px; }
-  #overlay #control-bar { gap: 3px; padding: 4px; }
+  #overlay #control-bar { gap: 2px; padding: 4px; }
   #overlay #freeze { font-size: 11px; padding: 5px; }
   #control-bar .cam-btn { padding: 0 4px; font-size: 10px; }
   #overlay #playback-bar { padding: 6px 9px; flex-wrap: wrap; gap: 6px; }
@@ -130,14 +196,17 @@
   #playback-bar > .num { width: auto; margin-left: auto; }
   #overlay #btn-play { width: 31px; height: 31px; }
   #explorer:not([hidden]) { width: 100%; }
+  #detail-panel { width: min(320px, 100%); }
 }
 @media(max-width: 400px) {
   .brand svg { display: none; }
-  #overlay header { gap: 5px; }
-  #overlay nav button { padding-inline: 6px; }
-  #overlay #tools button { width: 25px; }
-  #control-bar .cam-btn { padding-inline: 2px; }
+  .brand h1 { font-size: 13px; }
+  #overlay header { gap: 4px; }
+  #overlay nav button { padding-inline: 5px; }
+  #overlay #tools button { width: 23px; height: 26px; }
+  #control-bar .cam-btn { padding-inline: 2px; font-size: 9px; }
   #overlay #pcap-controls :is(label,button) { padding-inline: 7px; }
+  .standalone #live-controls::before { display: none; }
 }
 @media(max-height: 580px) {
   #workspace aside { overflow-y: auto; }

@@ -1,10 +1,11 @@
-// Packet Highway — entry point. Wires scene, traffic, flow tracking, data
-// sources, and UI, and runs the render loop. Two sources can drive the road:
-//   LIVE  — WebSocket stream of capture (or demo) packets, wall-clock time
+// Packet Highway — entry point. Wires scene, kinetic highway, pooled VFX,
+// traffic, flow tracking, soundscape, host radar, data sources, and UI.
+//   LIVE  — WebSocket stream of capture (or interactive demo scenarios)
 //   PCAP  — uploaded capture replayed through the Playback engine's clock
-import { flowKeyOf } from './config.js';
+import { ATMOSPHERES, ATMOSPHERE_ORDER, FAIL_RED, THEME, flowKeyOf, setTheme } from './config.js';
 import { createScene } from './scene.js';
 import { buildHighway } from './highway.js';
+import { HighwayEffects } from './effects.js';
 import { TrafficController } from './traffic.js';
 import { Picker } from './picking.js';
 import { StatsEngine } from './stats.js';
@@ -13,21 +14,28 @@ import { DnsTracker } from './dns.js';
 import { Replay } from './replay.js';
 import { Explorer } from './explorer.js';
 import { Playback } from './playback.js';
+import { Soundscape } from './audio.js';
+import { TopologyRadar } from './radar.js';
 import { LiveSource, fetchInterfaces, fetchSample, uploadPcap, isBrowserStandalone } from './sources.js';
 import { computeBuckets } from './histogram.js';
 import { UI, fmtDur } from './ui.js';
 
 const canvas = document.getElementById('scene-canvas');
 let ui;
-const { renderer, scene, camera, composer, setPreset, setChase, setOrbit, update: updateCamera } = createScene(canvas, {
+const {
+  renderer, scene, camera, composer,
+  setPreset, setChase, setOrbit, focusTarget, setAtmosphere, update: updateCamera,
+} = createScene(canvas, {
   onCameraMode: (preset) => ui?.setCameraMode(preset),
 });
 const laneX = buildHighway(scene);
 const traffic = new TrafficController(scene, laneX);
+const effects = new HighwayEffects(scene);
 const stats = new StatsEngine(60);
 const flows = new FlowTracker(3);
 const dns = new DnsTracker(5);
 const playback = new Playback();
+const audio = new Soundscape();
 
 const replay = new Replay({ traffic, stats, flows, dns, sampleStatus });
 let loading = 0;
@@ -38,15 +46,71 @@ let lastStormWarn = -1e9;
 let currentReasons = [];
 let frozen = false;     // live mode: road frozen for inspection (stats continue)
 let shotPending = false;
+let arcsOn = false;
+let radarOpen = false;
+let atmoIdx = 0;
+let lastSnap = null;
+const sniByIp = new Map();
+const dnsNamesByIp = new Map();
+const badIps = new Set();
+const liveRing = [];
+const LIVE_RING_CAP = 1500;
 const statusRing = []; // counter snapshots for windowed status verdicts
+
+function applyHighlight(sel, toastMsg) {
+  traffic.setHighlight(sel);
+  ui.setFilterChip(sel);
+  if (toastMsg) ui.toast(toastMsg, 'info');
+}
+
+function noteFailureRemoteIp(ev) {
+  const ref = ev?.syn;
+  if (!ref) return;
+  const remoteIp = ref.dir === 'in' ? ref.src : ref.dst;
+  if (remoteIp && remoteIp !== '192.168.1.42') badIps.add(remoteIp);
+}
 
 function trackPacket(p) {
   stats.add(p);
+  if (mode === 'live') {
+    liveRing.push(p);
+    if (liveRing.length > LIVE_RING_CAP) liveRing.shift();
+  }
+  // Map SNI strictly to the remote server IP (never to LOCALHOST)
+  if (p.sni) {
+    const serverIp = p.dir === 'out' ? p.dst : p.src;
+    if (serverIp && serverIp !== '192.168.1.42') sniByIp.set(serverIp, p.sni);
+  }
+  // Learn real IP -> hostname mappings from resolved DNS answer RRs
+  if (p.proto === 'DNS' && p.dns_qr === 1 && p.dns_rcode === 0 && p.dns_qname && Array.isArray(p.dns_answers)) {
+    for (const ans of p.dns_answers) {
+      if (ans && (ans.includes('.') || ans.includes(':'))) {
+        dnsNamesByIp.set(ans, p.dns_qname);
+      }
+    }
+  }
   const ev = flows.add(p); // also sets p.retrans before the vehicle spawns
-  if (ev) traffic.spawnFlare(ev);
+  if (ev) {
+    traffic.spawnFlare(ev);
+    noteFailureRemoteIp(ev);
+  }
+  if (p.retrans) {
+    audio.playFailure('retrans');
+  }
   const dnsEv = dns.add(p);
-  if (dnsEv) traffic.spawnDnsFlare(dnsEv);
+  if (dnsEv) {
+    traffic.spawnDnsFlare(dnsEv);
+    const badHost = dnsEv.resp?.src ?? dnsEv.query?.dst;
+    if (badHost && badHost !== '192.168.1.42') badIps.add(badHost);
+  }
 }
+
+traffic.onEvent = {
+  onFailure(kind, x, z, color) {
+    effects.spawnShockwave(x, z, color, kind === 'refused' ? 18 : 14);
+    audio.playFailure(kind);
+  },
+};
 
 function sampleStatus(t) {
   const c = flows.counts, dc = dns.counts;
@@ -77,13 +141,19 @@ function resetWorld() {
   lastStormWarn = -1e9;
   currentReasons = [];
   traffic.clear();
+  effects.clear();
   stats.reset();
   flows.reset();
   dns.reset();
+  sniByIp.clear();
+  dnsNamesByIp.clear();
+  badIps.clear();
+  liveRing.length = 0;
   liveDropped = 0;
   statusRing.length = 0; // counters restarted — stale baselines would go negative
   frozen = false;
   ui.setFrozen(false);
+  ui.setFilterChip(null);
   picker.deselect();
 }
 
@@ -106,7 +176,10 @@ const live = new LiveSource({
   onPackets: (items, dropped) => {
     if (mode !== 'live') return;
     for (const p of items) trackPacket(p); // analysis first (retrans/SNI marks)
-    if (!frozen) traffic.ingestBatch(items, 110); // frozen road: count, don't spawn
+    if (!frozen) {
+      traffic.ingestBatch(items, 110); // frozen road: count, don't spawn
+      if (items.length) audio.playPacket(items[0]);
+    }
     liveDropped = dropped;
   },
   onError: (msg) => ui.toast(msg, 'error'),
@@ -135,7 +208,28 @@ ui = new UI({
     const bpf = document.getElementById('bpf-input').value.trim();
     live.start(sel === '__demo__' ? { demo: true } : { iface: sel, bpf });
   },
+  onScenarioChange(id) {
+    live.setScenario(id);
+    const label = document.querySelector(`#scenario-select option[value="${id}"]`)?.textContent ?? id;
+    ui.toast(`Scenario: ${label}`, id === 'normal' ? 'info' : 'success');
+  },
+  onRateChange(mult) {
+    live.setIntensity(mult);
+    ui.toast(`Traffic intensity: ${mult}×`, 'info');
+  },
   onFileSelected(file) {
+    return openCapture(`Reading ${file.name}…`, () => uploadPcap(file));
+  },
+  onFileDropped(file) {
+    if (mode !== 'pcap') {
+      loading++;
+      mode = 'pcap';
+      explorer.close();
+      if (live.running) live.stop();
+      playback.playing = false;
+      resetWorld();
+      ui.setMode('pcap');
+    }
     return openCapture(`Reading ${file.name}…`, () => uploadPcap(file));
   },
   onLoadSample() {
@@ -143,8 +237,6 @@ ui = new UI({
   },
   onPlayToggle() {
     if (mode === 'live') {
-      // freeze-frame: stop the road so fast vehicles can be inspected/clicked;
-      // analysis and stats keep running on the live stream underneath
       frozen = !frozen;
       ui.setFrozen(frozen);
       return;
@@ -163,17 +255,21 @@ ui = new UI({
   },
   onDetailClose() {
     picker.deselect();
-    traffic.setHighlight(null);
+    applyHighlight(null);
   },
   onClearSelection() {
     explorer.close();
     picker.deselect();
-    traffic.setHighlight(null);
+    applyHighlight(null);
+  },
+  onFocusSelected() {
+    const r = picker.selected?.rec;
+    if (r) focusTarget(r.x, r.yBase || 0, r.z);
   },
   onCameraPreset(n) {
     if (n === 5) {
       setOrbit();
-      ui.toast('Auto-orbit — drag or press 1/2/3 to take back control.', 'info');
+      ui.toast('Auto-orbit — drag or press 1/2/3/6 to take back control.', 'info');
       return;
     }
     if (n === 4) {
@@ -183,7 +279,7 @@ ui = new UI({
           const s = picker.selected;
           return s?.rec?.dirSign && !s.rec.gone ? s.rec : null;
         });
-        ui.toast('Chase cam — riding with the selected packet. 1/2/3 or drag to exit.', 'info');
+        ui.toast('Chase cam — riding with the selected packet. 1/2/3/6 or drag to exit.', 'info');
       } else {
         ui.toast('Click a vehicle first, then press 4 to chase it.', 'info');
       }
@@ -191,17 +287,66 @@ ui = new UI({
     }
     setPreset(n);
   },
+  onCycleAtmosphere() {
+    atmoIdx = (atmoIdx + 1) % ATMOSPHERE_ORDER.length;
+    const name = ATMOSPHERE_ORDER[atmoIdx];
+    setAtmosphere(name);
+    const label = ATMOSPHERES[name].label;
+    ui.setToolbarState({ atmosphereLabel: label });
+    ui.toast(`Atmosphere: ${label}`, 'info');
+  },
+  onToggleArcs() {
+    arcsOn = !arcsOn;
+    ui.setToolbarState({ arcsOn });
+    ui.toast(arcsOn ? '3D Flow Arcs ON' : '3D Flow Arcs OFF', 'info');
+  },
+  onToggleRadar(force) {
+    radarOpen = typeof force === 'boolean' ? force : !radarOpen;
+    ui.setToolbarState({ radarOpen });
+    if (radarOpen && lastSnap) renderRadar(lastSnap);
+  },
+  onToggleAudio() {
+    const on = audio.toggle();
+    ui.setToolbarState({ audioOn: on });
+    ui.toast(on ? 'Soundscape ON — ambient highway audio active' : 'Soundscape muted', 'info');
+  },
   onScreenshot() { shotPending = true; },
   onThemeToggle() {
-    try {
-      const next = localStorage.getItem('ph-theme') === 'colorblind' ? 'night' : 'colorblind';
-      localStorage.setItem('ph-theme', next);
-    } catch { /* private mode */ }
-    location.reload();
+    // Seamless live palette switch — NO page reload!
+    const next = THEME === 'colorblind' ? 'night' : 'colorblind';
+    setTheme(next);
+    traffic.recolorTheme();
+    ui.refreshTheme();
+    if (mode === 'pcap' && playback.loaded) ui.updatePlayback(playback);
+    if (radarOpen && lastSnap) renderRadar(lastSnap);
+    uiTimer = 1;
+    ui.toast(
+      next === 'colorblind'
+        ? 'Colorblind-safe palette ON (applied live)'
+        : 'Night palette restored (applied live)',
+      'info',
+    );
   },
   onTalkerClick(ip) {
-    traffic.setHighlight({ type: 'host', key: ip });
-    ui.toast(`Spotlighting ${ip} — everything touching this host stays lit. Click empty road to clear.`, 'info');
+    const toggleOff = traffic.highlight?.type === 'host' && traffic.highlight.key === ip;
+    applyHighlight(
+      toggleOff ? null : { type: 'host', key: ip },
+      toggleOff ? null : `Spotlighting ${ip} — everything touching this host stays lit.`,
+    );
+  },
+  onProtoClick(proto) {
+    const toggleOff = traffic.highlight?.type === 'proto' && traffic.highlight.key === proto;
+    applyHighlight(
+      toggleOff ? null : { type: 'proto', key: proto },
+      toggleOff ? null : `Spotlighting ${proto} traffic.`,
+    );
+  },
+  onDirClick(dir) {
+    const toggleOff = traffic.highlight?.type === 'dir' && traffic.highlight.key === dir;
+    applyHighlight(
+      toggleOff ? null : { type: 'dir', key: dir },
+      toggleOff ? null : `Spotlighting ${dir === 'in' ? 'inbound' : 'outbound'} lanes.`,
+    );
   },
   onHealthClick(kind, title) {
     const hints = {
@@ -236,27 +381,76 @@ ui = new UI({
   },
 });
 
-const picker = new Picker(canvas, camera, traffic, (meta) => {
-  // enrich with the flow's TLS server name when known
-  if (meta && !meta.aggregate && !meta.flowEvent && !meta.sni) {
-    meta._sni = flows.sniFor(flowKeyOf(meta));
-  }
-  if (meta) explorer.close();
-  ui.showDetail(meta);
-  // spotlight the clicked packet's conversation (breakdowns spotlight their SYN's)
-  const flowPkt = meta?.flowEvent ? meta.syn : meta;
-  const key = flowPkt && !flowPkt.aggregate ? flowKeyOf(flowPkt) : null;
-  traffic.setHighlight(key ? { type: 'flow', key } : null);
+const radar = new TopologyRadar(document.getElementById('radar-canvas'), {
+  onHostClick: (ip) => {
+    const toggleOff = traffic.highlight?.type === 'host' && traffic.highlight.key === ip;
+    applyHighlight(
+      toggleOff ? null : { type: 'host', key: ip },
+      toggleOff ? null : `Spotlighting ${ip}`,
+    );
+  },
 });
+
+function renderRadar(snap) {
+  const vantage = mode === 'pcap' && playback.meta?.vantage ? playback.meta.vantage : '192.168.1.42';
+  const activeHost = traffic.highlight?.type === 'host' ? traffic.highlight.key : null;
+  const hostLabels = new Map([...dnsNamesByIp, ...sniByIp]);
+  radar.render(snap, { vantage, sniMap: hostLabels, badIps, activeHost });
+}
+
+function flowTraceFor(meta) {
+  if (!meta || meta.aggregate || meta.flowEvent) return null;
+  const fk = flowKeyOf(meta);
+  if (!fk) return null;
+  const source = mode === 'pcap' && playback.loaded ? playback.packets : liveRing;
+  const out = [];
+  for (let i = source.length - 1; i >= 0 && out.length < 12; i--) {
+    const p = source[i];
+    if (flowKeyOf(p) === fk) out.push(p);
+  }
+  return out.reverse();
+}
+
+const picker = new Picker(
+  canvas,
+  camera,
+  traffic,
+  (meta) => {
+    if (meta && !meta.aggregate && !meta.flowEvent && !meta.sni) {
+      meta._sni = flows.sniFor(flowKeyOf(meta));
+    }
+    if (meta) explorer.close();
+    ui.showDetail(meta, flowTraceFor(meta));
+    const flowPkt = meta?.flowEvent ? meta.syn : meta;
+    const key = flowPkt && !flowPkt.aggregate ? flowKeyOf(flowPkt) : null;
+    applyHighlight(key ? { type: 'flow', key } : null);
+  },
+  (meta, x, y) => ui.showHoverTip(meta, x, y),
+);
 scene.add(picker.ring);
 
-const explorer = new Explorer(ui, (p) => {
+const explorer = new Explorer(ui, (p, isLive) => {
+  if (isLive) {
+    const key = flowKeyOf(p);
+    if (key) applyHighlight({ type: 'flow', key });
+    return;
+  }
   playback.playing = false;
   playback.seek(p.ts);
   restorePosition();
   const key = flowKeyOf(p);
-  if (key) traffic.setHighlight({ type: 'flow', key });
-}, () => traffic.setHighlight(null));
+  if (key) applyHighlight({ type: 'flow', key });
+}, () => applyHighlight(null), {
+  getLiveSnapshot() {
+    if (!liveRing.length) return null;
+    const start = liveRing[0].ts;
+    const end = liveRing[liveRing.length - 1].ts;
+    return {
+      meta: { filename: 'live-buffer', count: liveRing.length, start, end, duration: Math.max(end - start, 0.001) },
+      packets: [...liveRing],
+    };
+  },
+});
 
 function restorePosition() {
   resetWorld();
@@ -287,9 +481,10 @@ function loadTimeline(data) {
 }
 
 // Debug/automation handle (read-only access for testing)
-window.__ph = { scene, camera, traffic, playback, stats, flows, dns, picker: () => picker };
+window.__ph = { scene, camera, traffic, effects, playback, stats, flows, dns, picker: () => picker, audio };
 
 ui.setMode('live');
+ui.setToolbarState({ atmosphereLabel: ATMOSPHERES.twilight.label, arcsOn, radarOpen, audioOn: false });
 (function loadInterfaces(attempt = 0) {
   fetchInterfaces()
     .then((list) => {
@@ -332,12 +527,23 @@ function step(now, render) {
     picker.update(t);
     updateCamera(now);
     camera.updateMatrixWorld();
+    const atmo = ATMOSPHERES[ATMOSPHERE_ORDER[atmoIdx]];
+    const dirLoad = traffic.getDirectionLoad();
+    scene.userData.updateHighway?.(dt, t, { ...dirLoad, frozen: frozen || (mode === 'pcap' && !playback.playing) });
+    effects.update(dt, t, {
+      traffic,
+      camera,
+      picker,
+      arcsEnabled: arcsOn,
+      rainEnabled: !!atmo?.rain,
+      frozen: frozen || (mode === 'pcap' && !playback.playing),
+    });
     traffic.prepareView(camera);
     traffic.labels.layout(camera, traffic.labeled, window.innerHeight);
     composer.render();
     if (shotPending) {
       shotPending = false;
-      canvas.toBlob((blob) => { // capture in the same frame the buffer is valid
+      canvas.toBlob((blob) => {
         if (!blob) return;
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
@@ -353,10 +559,19 @@ function step(now, render) {
     uiTimer = 0;
     const statsNow = mode === 'pcap' ? (playback.loaded ? playback.t : 0) : Date.now() / 1000;
     if (mode === 'live') {
-      for (const ev of flows.tick(statsNow)) traffic.spawnFlare(ev);
-      for (const ev of dns.tick(statsNow)) traffic.spawnDnsFlare(ev);
+      for (const ev of flows.tick(statsNow)) {
+        traffic.spawnFlare(ev);
+        noteFailureRemoteIp(ev);
+      }
+      for (const ev of dns.tick(statsNow)) {
+        traffic.spawnDnsFlare(ev);
+        const badHost = ev.query?.dst;
+        if (badHost && badHost !== '192.168.1.42') badIps.add(badHost);
+      }
     }
     const snap = stats.snapshot(statsNow);
+    lastSnap = snap;
+    audio.updateAmbient(snap.bpsIn + snap.bpsOut, !frozen && (mode === 'live' ? live.running : playback.playing));
     ui.renderStats(snap, {
       counts: flows.counts,
       pending: flows.pendingCount,
@@ -366,13 +581,12 @@ function step(now, render) {
       counts: dns.counts,
       rtt: dns.rttStats,
     });
+    if (radarOpen) renderRadar(snap);
     if (snap.bcastPps > 50 && statsNow - lastStormWarn > 30) {
       lastStormWarn = statsNow;
       ui.toast(`Broadcast storm? ${snap.bcastPps}/s broadcast-multicast frames in the last second.`, 'error');
     }
 
-    // glanceable verdict — over the last ~60 s, not session-cumulative,
-    // so an old incident ages out and a new one isn't diluted by history
     const c = flows.counts, dc = dns.counts;
     sampleStatus(statsNow);
     const base = statusRing[0];
@@ -400,9 +614,9 @@ function step(now, render) {
       fps,
       active: traffic.activeCount(),
       pps: snap.pps,
-      merged: traffic.aggregatedPkts, // packets riding in convoys (by design)
-      recycled: traffic.recycled,     // visuals reclaimed early (pool pressure)
-      dropped: liveDropped,           // server-side losses (red = data missing)
+      merged: traffic.aggregatedPkts,
+      recycled: traffic.recycled,
+      dropped: liveDropped,
     });
   }
 }

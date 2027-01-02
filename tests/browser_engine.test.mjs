@@ -173,6 +173,147 @@ describe('browser_engine PCAPNG & IPv6 & SynthEmitter fixes', () => {
     assert.equal(flushed[1].ts, 100.09);
     assert.equal(emitter.pending.some((item) => item.at === 100.50), true);
   });
+
+  it('emits authentic anomalies for each live incident scenario', () => {
+    const emitter = new SynthEmitter();
+    const t = 200;
+
+    emitter.setScenario('synflood');
+    const synFlood = emitter.injectBurst('synflood', t);
+    const synPkts = synFlood.filter((p) => p.flags === 'S');
+    assert.ok(synPkts.length >= 16);
+    assert.equal(synPkts.length, new Set(synPkts.map((p) => `${p.src}:${p.sport}`)).size, 'SYN flood must use unique ephemeral ports');
+
+    emitter.setScenario('dnsoutage');
+    const dnsOut = [...emitter.injectBurst('dnsoutage', t), ...emitter.emitBurst(t + 0.2)];
+    assert.ok(dnsOut.some((p) => p.proto === 'DNS' && p.dns_qr === 0));
+    assert.ok(dnsOut.some((p) => p.proto === 'DNS' && p.dns_qr === 1 && (p.dns_rcode === 2 || p.dns_rcode === 3)));
+
+    emitter.setScenario('portscan');
+    const scanOut = [...emitter.injectBurst('portscan', t), ...emitter.emitBurst(t + 0.2)];
+    assert.ok(scanOut.some((p) => p.flags === 'RA'));
+    assert.ok(new Set(scanOut.filter((p) => p.flags === 'S').map((p) => p.dport)).size >= 4);
+
+    emitter.setScenario('stream4k');
+    const burst = emitter.injectBurst('stream4k', t);
+    assert.ok(burst.length >= 40);
+    assert.ok(burst.every((p) => p.size >= 1300));
+
+    emitter.setScenario('packetloss');
+    const loss = [...emitter.injectBurst('packetloss', t), ...emitter.emitBurst(t + 0.2)];
+    assert.ok(loss.some((p) => p.dst === '255.255.255.255' && p.dmac === 'ff:ff:ff:ff:ff:ff'));
+    const seqs = loss.filter((p) => p.plen === 1400).map((p) => p.seq);
+    assert.ok(seqs.length > new Set(seqs).size, 'expected duplicate TCP seq retransmission');
+  });
+
+  it('bounds TCP plen by IP total length, decodes ECN/ACK/WIN/MSS, QinQ VLAN, and IPv6 ext headers', () => {
+    // 1. Padded 60B Ethernet pure TCP ACK with ECN flags (0x10|0x40|0x80 = 0xd0) + MSS option on SYN
+    const ethTcp = new Uint8Array(66);
+    const dv = new DataView(ethTcp.buffer);
+    dv.setUint16(12, 0x88a8, false); // QinQ outer tag
+    dv.setUint16(14, 120, false);    // VLAN ID 120
+    dv.setUint16(16, 0x8100, false); // inner 802.1Q tag
+    dv.setUint16(18, 42, false);
+    dv.setUint16(20, 0x0800, false); // IPv4
+    const l3 = 22;
+    ethTcp[l3] = 0x45;
+    dv.setUint16(l3 + 2, 44, false); // IP totalLen = 20B IP + 24B TCP (NO payload, even with 0-padding? wait 22+44=66)
+    ethTcp[l3 + 8] = 64;
+    ethTcp[l3 + 9] = 6; // TCP
+    ethTcp.set([10, 0, 0, 5], l3 + 12);
+    ethTcp.set([1, 1, 1, 1], l3 + 16);
+    const l4 = l3 + 20;
+    dv.setUint16(l4, 51234, false);
+    dv.setUint16(l4 + 2, 443, false);
+    dv.setUint32(l4 + 4, 1000, false);
+    dv.setUint32(l4 + 8, 2000, false);
+    ethTcp[l4 + 12] = 0x60; // dataOff = 24 bytes
+    ethTcp[l4 + 13] = 0x02 | 0x40 | 0x80; // S + E + C
+    dv.setUint16(l4 + 14, 64240, false);
+    ethTcp.set([2, 4, 0x05, 0xb4], l4 + 20); // MSS = 1460
+    const padded = new Uint8Array(76);
+    padded.set(ethTcp, 0);
+
+    const parsed = parsePcapBuffer(buildPcapng([shbBlock(), idbBlock(1, 6), epbBlock(0, 1_700_000_000_000_000n, padded)]), 'dpi.pcapng');
+    const p = parsed.packets[0];
+    assert.equal(p.l2, 'ETH');
+    assert.equal(p.vlan, 120);
+    assert.equal(p.plen, 0);
+    assert.equal(p.flags, 'SEC');
+    assert.equal(p.ack, 2000);
+    assert.equal(p.win, 64240);
+    assert.equal(p.mss, 1460);
+    assert.ok(p.raw_hex && p.raw_hex.length > 0);
+    assert.deepEqual(p.layer_offs, [22, 42, 66]);
+
+    // 2. IPv6 with Hop-by-Hop extension header (proto 0) -> UDP/53
+    const v6 = new Uint8Array(14 + 40 + 8 + 8);
+    const dv6 = new DataView(v6.buffer);
+    dv6.setUint16(12, 0x86dd, false);
+    v6[14] = 0x60;
+    dv6.setUint16(18, 16, false); // payload len = 8B HbH + 8B UDP
+    v6[20] = 0; // Hop-by-Hop
+    v6[21] = 64;
+    v6.set([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 22);
+    v6.set([0x20, 0x01, 0x48, 0x60, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0x88, 0x88], 38);
+    v6[54] = 17; // next header = UDP
+    v6[55] = 0;  // 8 bytes long
+    dv6.setUint16(62, 50000, false);
+    dv6.setUint16(64, 53, false);
+    dv6.setUint16(66, 8, false);
+    const pv6 = parsePcapBuffer(buildPcapng([shbBlock(), idbBlock(1, 6), epbBlock(0, 1_700_000_000_000_000n, v6)]), 'v6ext.pcapng').packets[0];
+    assert.equal(pv6.transport, 'UDP');
+    assert.equal(pv6.proto, 'DNS');
+    assert.equal(pv6.dport, 53);
+  });
+
+  it('parses DNS 0xc0 compression pointers, QTYPE, answers, HTTP, QUIC v1, and ignores multicast vantage', () => {
+    // DNS response with 0xc00c pointer in Answer RR -> A 140.82.114.4 TTL 300
+    const dns = Uint8Array.from([
+      0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+      0x03, 0x61, 0x70, 0x69, 0x06, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x03, 0x63, 0x6f, 0x6d, 0x00,
+      0x00, 0x01, 0x00, 0x01,
+      0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x01, 0x2c, 0x00, 0x04, 140, 82, 114, 4,
+    ]);
+    const dnsFrame = new Uint8Array(14 + 20 + 8 + dns.length);
+    const dd = new DataView(dnsFrame.buffer);
+    dd.setUint16(12, 0x0800, false);
+    dnsFrame[14] = 0x45;
+    dd.setUint16(16, 20 + 8 + dns.length, false);
+    dnsFrame[22] = 64; dnsFrame[23] = 17;
+    dnsFrame.set([1, 1, 1, 1], 26); dnsFrame.set([192, 168, 1, 42], 30);
+    dd.setUint16(34, 53, false); dd.setUint16(36, 51111, false); dd.setUint16(38, 8 + dns.length, false);
+    dnsFrame.set(dns, 42);
+
+    // QUIC v1 UDP/443 frame
+    const quicFrame = new Uint8Array(14 + 20 + 8 + 10);
+    const dq = new DataView(quicFrame.buffer);
+    dq.setUint16(12, 0x0800, false);
+    quicFrame[14] = 0x45; dq.setUint16(16, 38, false); quicFrame[22] = 64; quicFrame[23] = 17;
+    quicFrame.set([192, 168, 1, 42], 26); quicFrame.set([104, 18, 32, 7], 30);
+    dq.setUint16(34, 54000, false); dq.setUint16(36, 443, false); dq.setUint16(38, 18, false);
+    quicFrame.set([0xc0, 0x00, 0x00, 0x00, 0x01, 0x08, 0, 0, 0, 0], 42);
+
+    // Multicast noise frames (must NOT win vantage!)
+    const mcast1 = makeEthIpv4UdpFrame([192, 168, 1, 42], [224, 0, 0, 251]);
+    const mcast2 = makeEthIpv4UdpFrame([192, 168, 1, 42], [224, 0, 0, 251]);
+    const mcast3 = makeEthIpv4UdpFrame([192, 168, 1, 42], [224, 0, 0, 251]);
+
+    const res = parsePcapBuffer(buildPcapng([
+      shbBlock(), idbBlock(1, 6),
+      epbBlock(0, 1_700_000_000_000_000n, dnsFrame),
+      epbBlock(0, 1_700_000_000_100_000n, quicFrame),
+      epbBlock(0, 1_700_000_000_200_000n, mcast1),
+      epbBlock(0, 1_700_000_000_300_000n, mcast2),
+      epbBlock(0, 1_700_000_000_400_000n, mcast3),
+    ]), 'l7.pcapng');
+    assert.equal(res.meta.vantage, '192.168.1.42');
+    assert.equal(res.packets[0].dns_qname, 'api.github.com');
+    assert.equal(res.packets[0].dns_qtype, 'A');
+    assert.deepEqual(res.packets[0].dns_answers, ['140.82.114.4']);
+    assert.equal(res.packets[0].dns_ttl, 300);
+    assert.equal(res.packets[1].quic, 'QUIC v1');
+  });
 });
 
 describe('uploadPcap HTTP error handling vs fallback', () => {

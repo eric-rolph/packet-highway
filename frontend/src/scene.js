@@ -1,4 +1,5 @@
-// Renderer, camera, lights, post-processing, orbit controls, camera presets.
+// Renderer, camera, lights, post-processing, orbit controls, camera presets,
+// and dynamic atmosphere transitions (Twilight, Cyber Rain, Midnight, Sunset).
 //
 // The look: twilight highway. ACES tone mapping + bloom make every emissive
 // element (headlights, strobes, gates, lane glow, hazard wrecks) actually
@@ -13,9 +14,9 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { addHarbor } from './harbor.js';
-import { HALF_LEN } from './config.js';
+import { ATMOSPHERES, HALF_LEN } from './config.js';
 
-// 1 = overview · 2 = top-down "barcode timeline" · 3 = gate-level view
+// 1 = overview · 2 = top-down "barcode timeline" · 3 = gate-level view · 6 = road-level chase deck
 const PRESETS = {
   get 1() {
     // Portrait screens need a sight line along the median to see both lanes.
@@ -25,6 +26,7 @@ const PRESETS = {
   },
   2: { pos: [0, 540, 31], target: [0, 0, 30] },
   3: { pos: [31, 12, 210], target: [2, 1, HALF_LEN + 6] },
+  6: { pos: [-3.2, 4.1, -68], target: [8.5, 2.2, 55] },
 };
 
 export function createScene(canvas, { onCameraMode } = {}) {
@@ -32,17 +34,21 @@ export function createScene(canvas, { onCameraMode } = {}) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.toneMappingExposure = ATMOSPHERES.twilight.exposure;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x081528);
-  scene.fog = new THREE.Fog(0x55466a, 285, 1100);
-  addHarbor(scene);
+  scene.background = new THREE.Color(ATMOSPHERES.twilight.bg);
+  scene.fog = new THREE.Fog(
+    ATMOSPHERES.twilight.fog,
+    ATMOSPHERES.twilight.fogNear,
+    ATMOSPHERES.twilight.fogFar,
+  );
+  const harbor = addHarbor(scene);
 
   // image-based lighting: cheap reflections on car bodies and glass
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.35;
+  scene.environmentIntensity = ATMOSPHERES.twilight.envInt;
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.5, 2000);
@@ -56,15 +62,21 @@ export function createScene(canvas, { onCameraMode } = {}) {
   controls.minDistance = 8;
   controls.maxDistance = 760;
 
-  scene.add(new THREE.HemisphereLight(0xb5caff, 0x402749, .82));
-  const sun = new THREE.DirectionalLight(0xffe2d4, 1.28);
+  const hemi = new THREE.HemisphereLight(
+    ATMOSPHERES.twilight.hemiSky,
+    ATMOSPHERES.twilight.hemiGround,
+    ATMOSPHERES.twilight.hemiInt,
+  );
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(ATMOSPHERES.twilight.sunColor, ATMOSPHERES.twilight.sunInt);
   sun.position.set(140, 220, 90);
   scene.add(sun);
-  const rim = new THREE.DirectionalLight(0x80adff, .87);
+  const rim = new THREE.DirectionalLight(ATMOSPHERES.twilight.rimColor, ATMOSPHERES.twilight.rimInt);
   rim.position.set(-120, 60, -160);
   scene.add(rim);
 
-  // starfield shell
+  // starfield shell with gentle twinkle
+  let starMat;
   {
     const n = 1400;
     const pos = new Float32Array(n * 3);
@@ -78,9 +90,10 @@ export function createScene(canvas, { onCameraMode } = {}) {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const stars = new THREE.Points(g, new THREE.PointsMaterial({
-      color: 0x9db4d8, size: 1.4, sizeAttenuation: false, transparent: true, opacity: 0.46, fog: false,
-    }));
+    starMat = new THREE.PointsMaterial({
+      color: 0x9db4d8, size: 1.45, sizeAttenuation: false, transparent: true, opacity: 0.46, fog: false,
+    });
+    const stars = new THREE.Points(g, starMat);
     stars.raycast = () => {};
     scene.add(stars);
   }
@@ -90,7 +103,7 @@ export function createScene(canvas, { onCameraMode } = {}) {
   composer.setPixelRatio(renderer.getPixelRatio());
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(
-    new THREE.Vector2(window.innerWidth, window.innerHeight), 0.55, 0.45, 0.85);
+    new THREE.Vector2(window.innerWidth, window.innerHeight), ATMOSPHERES.twilight.bloom, 0.45, 0.85);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   // Resolve subpixel trim and bridge cables after tone mapping.
@@ -134,6 +147,28 @@ export function createScene(canvas, { onCameraMode } = {}) {
     };
   }
 
+  /** Smoothly fly the camera to inspect a world coordinate (e.g. breakdown). */
+  function focusTarget(x, y, z) {
+    chase = null;
+    orbit = null;
+    preset = null;
+    onCameraMode?.(null);
+    const side = x >= 0 ? -1 : 1;
+    const toTarget = new THREE.Vector3(x, y + 1.2, z);
+    const toPos = new THREE.Vector3(x + side * 22, Math.max(y + 11, 10), z - 28);
+    if (reducedMotion.matches) {
+      tween = null;
+      camera.position.copy(toPos);
+      controls.target.copy(toTarget);
+      return;
+    }
+    tween = {
+      t0: performance.now(),
+      fromPos: camera.position.clone(), toPos,
+      fromTarget: controls.target.clone(), toTarget,
+    };
+  }
+
   /** Follow a vehicle: getter returns its rec each frame, null when gone. */
   function setChase(getter) {
     tween = null;
@@ -158,13 +193,39 @@ export function createScene(canvas, { onCameraMode } = {}) {
     onCameraMode?.(5);
   }
 
+  let activeAtmosphere = 'twilight';
+  function setAtmosphere(name) {
+    const a = ATMOSPHERES[name];
+    if (!a) return activeAtmosphere;
+    activeAtmosphere = name;
+    scene.background.setHex(a.bg);
+    scene.fog.color.setHex(a.fog);
+    scene.fog.near = a.fogNear;
+    scene.fog.far = a.fogFar;
+    hemi.color.setHex(a.hemiSky);
+    hemi.groundColor.setHex(a.hemiGround);
+    hemi.intensity = a.hemiInt;
+    sun.color.setHex(a.sunColor);
+    sun.intensity = a.sunInt;
+    rim.color.setHex(a.rimColor);
+    rim.intensity = a.rimInt;
+    bloom.strength = a.bloom;
+    renderer.toneMappingExposure = a.exposure;
+    scene.environmentIntensity = a.envInt;
+    starMat.opacity = name === 'rain' ? 0.08 : name === 'midnight' ? 0.72 : name === 'sunset' ? 0.25 : 0.46;
+    harbor.setAtmosphere(name);
+    return activeAtmosphere;
+  }
+
   const _chasePos = new THREE.Vector3();
   const _chaseTarget = new THREE.Vector3();
   let lastNow = performance.now();
 
   function update(now) {
     const dt = Math.min((now - lastNow) / 1000, 0.1);
+    const t = now / 1000;
     lastNow = now;
+    harbor.update(dt, t);
     if (chase) {
       const r = chase();
       if (!r) {
@@ -210,5 +271,8 @@ export function createScene(canvas, { onCameraMode } = {}) {
     updateResolution();
   });
 
-  return { renderer, scene, camera, controls, composer, setPreset, setChase, setOrbit, update };
+  return {
+    renderer, scene, camera, controls, composer,
+    setPreset, setChase, setOrbit, focusTarget, setAtmosphere, update,
+  };
 }
