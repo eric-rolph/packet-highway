@@ -173,6 +173,36 @@ describe('browser_engine PCAPNG & IPv6 & SynthEmitter fixes', () => {
     assert.equal(flushed[1].ts, 100.09);
     assert.equal(emitter.pending.some((item) => item.at === 100.50), true);
   });
+
+  it('emits authentic anomalies for each live incident scenario', () => {
+    const emitter = new SynthEmitter();
+    const t = 200;
+
+    emitter.setScenario('synflood');
+    const synFlood = emitter.injectBurst('synflood', t);
+    assert.ok(synFlood.filter((p) => p.flags === 'S').length >= 16);
+
+    emitter.setScenario('dnsoutage');
+    const dnsOut = [...emitter.injectBurst('dnsoutage', t), ...emitter.emitBurst(t + 0.2)];
+    assert.ok(dnsOut.some((p) => p.proto === 'DNS' && p.dns_qr === 0));
+    assert.ok(dnsOut.some((p) => p.proto === 'DNS' && p.dns_qr === 1 && (p.dns_rcode === 2 || p.dns_rcode === 3)));
+
+    emitter.setScenario('portscan');
+    const scanOut = [...emitter.injectBurst('portscan', t), ...emitter.emitBurst(t + 0.2)];
+    assert.ok(scanOut.some((p) => p.flags === 'RA'));
+    assert.ok(new Set(scanOut.filter((p) => p.flags === 'S').map((p) => p.dport)).size >= 4);
+
+    emitter.setScenario('stream4k');
+    const burst = emitter.injectBurst('stream4k', t);
+    assert.ok(burst.length >= 40);
+    assert.ok(burst.every((p) => p.size >= 1300));
+
+    emitter.setScenario('packetloss');
+    const loss = [...emitter.injectBurst('packetloss', t), ...emitter.emitBurst(t + 0.2)];
+    assert.ok(loss.some((p) => p.dst === '255.255.255.255' && p.dmac === 'ff:ff:ff:ff:ff:ff'));
+    const seqs = loss.filter((p) => p.plen === 1400).map((p) => p.seq);
+    assert.ok(seqs.length > new Set(seqs).size, 'expected duplicate TCP seq retransmission');
+  });
 });
 
 describe('uploadPcap HTTP error handling vs fallback', () => {

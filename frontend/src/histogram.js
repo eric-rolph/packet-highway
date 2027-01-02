@@ -7,8 +7,9 @@ import { FAIL_RED, LANES, LANE_REPR, laneFor } from './config.js';
 
 const LANE_KEYS = LANES.map((l) => l.key);
 const LANE_IDX = Object.fromEntries(LANE_KEYS.map((k, i) => [k, i]));
-const LANE_CSS = LANE_KEYS.map((k) => '#' + LANE_REPR[k].toString(16).padStart(6, '0'));
-const FAIL_TICK_CSS = '#' + FAIL_RED.toString(16).padStart(6, '0');
+const toHex = (n) => '#' + n.toString(16).padStart(6, '0');
+const laneCss = (idx) => toHex(LANE_REPR[LANE_KEYS[idx]] ?? 0x64748b);
+const failTickCss = () => toHex(FAIL_RED);
 
 function prepCanvas(canvas) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -57,13 +58,13 @@ export function drawHistogram(canvas, H, playheadFrac) {
       const v = stacks[i * L + l];
       if (!v) continue;
       const seg = (v / max) * usable;
-      g.fillStyle = LANE_CSS[l];
+      g.fillStyle = laneCss(l);
       g.globalAlpha = 0.8;
       g.fillRect(i * bw + 0.5, y - seg, Math.max(bw - 1, 1), seg);
       y -= seg;
     }
     g.globalAlpha = 1;
-    if (tickRst[i]) { g.fillStyle = FAIL_TICK_CSS; g.fillRect(i * bw + 0.5, 0, Math.max(bw - 1, 1.5), 3); }
+    if (tickRst[i]) { g.fillStyle = failTickCss(); g.fillRect(i * bw + 0.5, 0, Math.max(bw - 1, 1.5), 3); }
     if (tickDns[i]) { g.fillStyle = '#fbbf24'; g.fillRect(i * bw + 0.5, 4, Math.max(bw - 1, 1.5), 3); }
   }
   // dim the un-played region instead of redrawing two color states
@@ -89,7 +90,7 @@ export function drawSparkline(canvas, totals, laneSeries) {
       const v = laneSeries ? laneSeries[i * L + l] : 0;
       if (!v) continue;
       const seg = (v / max) * (h - 4);
-      g.fillStyle = LANE_CSS[l];
+      g.fillStyle = laneCss(l);
       g.globalAlpha = 0.85;
       g.fillRect(i * bw, y - seg, Math.max(bw - 0.5, 0.75), seg);
       y -= seg;

@@ -105,6 +105,13 @@ function makePkt(overrides) {
   };
 }
 
+const SCAN_PORTS = [21, 22, 23, 25, 80, 110, 139, 443, 445, 1433, 3306, 3389, 5432, 6379, 8080, 8443, 9200, 27017];
+const ATTACKER_IPS = ['203.0.113.42', '198.51.100.77', '45.33.32.156', '91.198.174.192', '185.220.101.8'];
+const BAD_DOMAINS = [
+  'broken-cdn.invalid.example', 'old-auth.corp.local', 'db-replica-09.dead.example',
+  'api-v1.deprecated.example', 'dnssec-fail.broken.test', 'typo-githb.example',
+];
+
 export class SynthEmitter {
   constructor() {
     this.pid = 1;
@@ -112,11 +119,164 @@ export class SynthEmitter {
     this.sport = 49152;
     this.seq = 10000;
     this.pending = [];
+    this.scenario = 'normal';
+    this.intensity = 1;
+    this.scanIdx = 0;
+  }
+
+  setScenario(id) {
+    this.scenario = id || 'normal';
+  }
+
+  setIntensity(mult) {
+    const n = Number(mult);
+    this.intensity = Number.isFinite(n) ? Math.min(Math.max(n, 0.5), 3) : 1;
   }
 
   nextPort() {
     this.sport = 49152 + ((this.sport - 49151) % 15000);
     return this.sport;
+  }
+
+  injectBurst(scenarioId, now) {
+    const prev = this.scenario;
+    this.scenario = scenarioId || prev;
+    const out = [];
+    const count = scenarioId === 'stream4k' ? 6 : 8;
+    for (let i = 0; i < count; i++) out.push(...this.emitScenarioPacket(now, this.scenario));
+    this.scenario = prev;
+    return out;
+  }
+
+  emitScenarioPacket(now, scenario) {
+    const out = [];
+    if (scenario === 'synflood') {
+      const attacker = ATTACKER_IPS[Math.floor(Math.random() * ATTACKER_IPS.length)];
+      const sp = this.nextPort();
+      const targetPort = Math.random() < 0.7 ? 443 : 8443;
+      for (let k = 0; k < 4; k++) {
+        out.push(makePkt({
+          id: this.pid++, ts: now, src: attacker, dst: LOCAL_IP,
+          smac: GW_MAC, dmac: LOCAL_MAC, sport: sp + k, dport: targetPort,
+          proto: 'HTTPS', transport: 'TCP', size: 66, flags: 'S',
+          seq: (this.seq += 100), plen: 0, dir: 'in',
+        }));
+      }
+      if (Math.random() < 0.35) {
+        this.pending.push({
+          at: now + 0.02,
+          pkt: makePkt({
+            src: LOCAL_IP, dst: attacker, sport: targetPort, dport: sp,
+            proto: 'HTTPS', transport: 'TCP', size: 60, flags: 'RA', seq: 0, plen: 0, dir: 'out',
+          }),
+        });
+      }
+      return out;
+    }
+
+    if (scenario === 'dnsoutage') {
+      const resolver = Math.random() < 0.65 ? '1.1.1.1' : '8.8.8.8';
+      const qid = (this.dnsId = (this.dnsId + 1) & 0xffff);
+      const sp = this.nextPort();
+      const roll = Math.random();
+      const qname = BAD_DOMAINS[Math.floor(Math.random() * BAD_DOMAINS.length)];
+      out.push(makePkt({
+        id: this.pid++, ts: now, src: LOCAL_IP, dst: resolver, sport: sp, dport: 53,
+        proto: 'DNS', transport: 'UDP', size: 86, flags: '',
+        dns_id: qid, dns_qr: 0, dns_rcode: 0, dns_qname: qname, dir: 'out',
+      }));
+      if (roll < 0.45) {
+        this.pending.push({
+          at: now + 0.03,
+          pkt: makePkt({
+            src: resolver, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 53, dport: sp,
+            proto: 'DNS', transport: 'UDP', size: 124, flags: '',
+            dns_id: qid, dns_qr: 1, dns_rcode: 3, dns_qname: qname, dir: 'in',
+          }),
+        });
+      } else if (roll < 0.78) {
+        this.pending.push({
+          at: now + 0.05,
+          pkt: makePkt({
+            src: resolver, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 53, dport: sp,
+            proto: 'DNS', transport: 'UDP', size: 112, flags: '',
+            dns_id: qid, dns_qr: 1, dns_rcode: 2, dns_qname: qname, dir: 'in',
+          }),
+        });
+      }
+      // else: silent timeout!
+      return out;
+    }
+
+    if (scenario === 'portscan') {
+      const scanner = '198.51.100.99';
+      const sp = this.nextPort();
+      const port = SCAN_PORTS[this.scanIdx++ % SCAN_PORTS.length];
+      out.push(makePkt({
+        id: this.pid++, ts: now, src: scanner, dst: LOCAL_IP,
+        smac: GW_MAC, dmac: LOCAL_MAC, sport: sp, dport: port,
+        proto: classify('TCP', sp, port), transport: 'TCP',
+        size: 66, flags: 'S', seq: (this.seq += 64), plen: 0, dir: 'in',
+      }));
+      this.pending.push({
+        at: now + 0.02,
+        pkt: makePkt({
+          src: LOCAL_IP, dst: scanner, sport: port, dport: sp,
+          proto: classify('TCP', port, sp), transport: 'TCP',
+          size: 60, flags: 'RA', seq: 0, plen: 0, dir: 'out',
+        }),
+      });
+      return out;
+    }
+
+    if (scenario === 'stream4k') {
+      const h = DEMO_HOSTS[Math.random() < 0.65 ? 4 : 1]; // youtube.com or cloudflare
+      const sp = this.nextPort();
+      const isQuic = Math.random() < 0.45;
+      for (let k = 0; k < 10; k++) {
+        out.push(makePkt({
+          id: this.pid++, ts: now, src: h.ip, dst: LOCAL_IP,
+          smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
+          proto: 'HTTPS', transport: isQuic ? 'UDP' : 'TCP',
+          size: 1320 + Math.floor(Math.random() * 140),
+          flags: isQuic ? '' : 'PA', seq: (this.seq += 1380), plen: 1380,
+          sni: h.sni, dir: 'in',
+        }));
+      }
+      return out;
+    }
+
+    if (scenario === 'packetloss') {
+      const h = DEMO_HOSTS[0];
+      const sp = this.nextPort();
+      const baseSeq = (this.seq += 5000);
+      // Original segment + immediate duplicate retransmission
+      out.push(makePkt({
+        id: this.pid++, ts: now, src: h.ip, dst: LOCAL_IP,
+        smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
+        proto: 'HTTPS', transport: 'TCP', size: 1454, flags: 'PA',
+        seq: baseSeq, plen: 1400, sni: h.sni, dir: 'in',
+      }));
+      this.pending.push({
+        at: now + 0.08,
+        pkt: makePkt({
+          src: h.ip, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
+          proto: 'HTTPS', transport: 'TCP', size: 1454, flags: 'PA',
+          seq: baseSeq, plen: 1400, sni: h.sni, dir: 'in',
+        }),
+      });
+      // Broadcast storm burst
+      for (let k = 0; k < 6; k++) {
+        out.push(makePkt({
+          id: this.pid++, ts: now, src: LOCAL_IP, dst: '255.255.255.255',
+          smac: LOCAL_MAC, dmac: 'ff:ff:ff:ff:ff:ff', sport: 68, dport: 67,
+          proto: 'DHCP', transport: 'UDP', size: 342, flags: '', dir: 'out',
+        }));
+      }
+      return out;
+    }
+
+    return out;
   }
 
   emitBurst(now) {
@@ -132,6 +292,13 @@ export class SynthEmitter {
     due.sort((a, b) => a.at - b.at);
     for (const item of due) {
       out.push({ ...item.pkt, id: this.pid++, ts: item.at });
+    }
+
+    // Inject active incident scenario packets ahead of background traffic
+    if (this.scenario && this.scenario !== 'normal') {
+      const rounds = Math.max(1, Math.round(this.intensity));
+      for (let i = 0; i < rounds; i++) out.push(...this.emitScenarioPacket(now, this.scenario));
+      if (Math.random() > 0.35) return out;
     }
 
     const r = Math.random();
@@ -283,9 +450,31 @@ export class BrowserDemoStream {
       this.h.onHistory(packets, now);
     }
     this.timer = setInterval(() => {
-      const items = this.emitter.emitBurst(Date.now() / 1000);
+      const now = Date.now() / 1000;
+      const items = this.emitter.emitBurst(now);
+      if (this.emitter.scenario === 'normal' && this.emitter.intensity > 1) {
+        const extra = Math.floor(this.emitter.intensity) - 1;
+        for (let k = 0; k < extra; k++) items.push(...this.emitter.emitBurst(now));
+      }
       if (items.length) this.h.onPackets?.(items, 0);
     }, 95);
+  }
+
+  setScenario(id) {
+    this.emitter.setScenario(id);
+    if (this.running && id && id !== 'normal') {
+      const volley = this.emitter.injectBurst(id, Date.now() / 1000);
+      if (volley.length) this.h.onPackets?.(volley, 0);
+    }
+  }
+
+  setIntensity(mult) {
+    this.emitter.setIntensity(mult);
+  }
+
+  injectIncident(id) {
+    const volley = this.emitter.injectBurst(id ?? this.emitter.scenario, Date.now() / 1000);
+    if (volley.length) this.h.onPackets?.(volley, 0);
   }
 
   stop() {

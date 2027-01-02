@@ -161,3 +161,25 @@ test('sparse 50,000-packet capture keeps full totals and only the current graph 
   assert.equal(stats.snapshot(50099).protoDist[0].pkts, 60);
   assert(traffic.seen.length <= 16);
 });
+
+test('setTheme updates palette, FAIL_RED, and LEGEND live in place without reload', async () => {
+  const cfg = await import('../frontend/src/config.js');
+  const prevTheme = cfg.THEME;
+  try {
+    cfg.setTheme('colorblind');
+    assert.equal(cfg.THEME, 'colorblind');
+    assert.equal(cfg.FAIL_RED, 0xd55e00);
+    assert.equal(cfg.PROTO_COLORS.HTTPS, 0x0072b2);
+    assert.equal(cfg.LEGEND.at(-1).css, '#d55e00');
+    assert.match(cfg.LEGEND.at(-1).text, /vermillion/i);
+
+    cfg.setTheme('night');
+    assert.equal(cfg.THEME, 'night');
+    assert.equal(cfg.FAIL_RED, 0xef4444);
+    assert.equal(cfg.PROTO_COLORS.HTTPS, 0x10b981);
+    assert.equal(cfg.LEGEND.at(-1).css, '#ef4444');
+    assert.match(cfg.LEGEND.at(-1).text, /red/i);
+  } finally {
+    cfg.setTheme(prevTheme);
+  }
+});

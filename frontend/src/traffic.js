@@ -58,7 +58,8 @@ export class TrafficController {
     this.pendingAgg = new Map();// `${lane}|${dir}` -> accumulating burst
     this.spawned = 0;
     this.aggregatedPkts = 0;    // packets that rode inside a convoy
-    this.highlight = null;      // {type:'flow'|'host', key} — click to spotlight
+    this.highlight = null;      // {type:'flow'|'host'|'proto'|'dir'|'lane', key}
+    this.onEvent = null;        // optional { onFailure(kind, x, z, color, meta) }
     this.shoulderX = HIGHWAY.medianWidth / 2 + LANES.length * HIGHWAY.laneWidth + HIGHWAY.shoulder * 0.55;
 
     // floating ×N labels over convoys
@@ -270,13 +271,12 @@ export class TrafficController {
     const key = `${syn.dst}:${syn.dport}`;
     const dirSign = syn.dir === 'in' ? 1 : -1;
     const side = syn.dir === 'in' ? 1 : -1;
-    this.flares.spawn({
-      at: this.captureTime, x: side * this.shoulderX,
-      z: dirSign * HALF_LEN * (0.12 + 0.76 * hash01(key)), // stable per target
-      color: event.kind === 'refused' ? FAIL_RED : 0xfbbf24,
-      meta: { flowEvent: event.kind, syn, rst: event.rst ?? null },
-      key,
-    });
+    const x = side * this.shoulderX;
+    const z = dirSign * HALF_LEN * (0.12 + 0.76 * hash01(key));
+    const color = event.kind === 'refused' ? FAIL_RED : 0xfbbf24;
+    const meta = { flowEvent: event.kind, syn, rst: event.rst ?? null };
+    this.flares.spawn({ at: this.captureTime, x, z, color, meta, key });
+    this.onEvent?.onFailure?.(event.kind, x, z, color, meta);
   }
 
   /** Roadside flare for a DNS failure; stacks per name (NXDOMAIN) or server. */
@@ -288,18 +288,76 @@ export class TrafficController {
       : `dns:${event.kind === 'dnstimeout' ? ref.dst : ref.src}`; // server
     const dirSign = ref.dir === 'in' ? 1 : -1;
     const side = ref.dir === 'in' ? 1 : -1;
+    const x = side * this.shoulderX;
+    const z = dirSign * HALF_LEN * (0.12 + 0.76 * hash01(key));
     const color = event.kind === 'nxdomain' ? FAIL_RED
       : event.kind === 'servfail' ? (FAIL_RED === 0xef4444 ? 0xf43f5e : FAIL_RED) : 0xfbbf24;
-    this.flares.spawn({
-      at: this.captureTime, x: side * this.shoulderX,
-      z: dirSign * HALF_LEN * (0.12 + 0.76 * hash01(key)),
-      color,
-      meta: { flowEvent: event.kind, dns: true, query: event.query, resp: event.resp, syn: ref },
-      key,
-    });
+    const meta = { flowEvent: event.kind, dns: true, query: event.query, resp: event.resp, syn: ref };
+    this.flares.spawn({ at: this.captureTime, x, z, color, meta, key });
+    this.onEvent?.onFailure?.(event.kind, x, z, color, meta);
   }
 
-  /** Click-to-spotlight: sel = {type:'flow'|'host', key} or null.
+  _colorForPacket(type, pkt) {
+    let color = PROTO_COLORS[pkt.proto] ?? PROTO_COLORS.OTHER;
+    if (type === 'signal') {
+      const flag = pkt.flags?.includes('R') ? 'R' : pkt.flags?.includes('F') ? 'F'
+        : pkt.flags?.includes('A') ? 'SA' : 'S';
+      color = FLAG_COLORS[flag];
+    } else if (type === 'police') {
+      const v6 = !!pkt.src && pkt.src.includes(':');
+      const err = pkt.icmp_type != null
+        && (v6 ? ICMP_ERR_V6 : ICMP_ERR_V4).has(pkt.icmp_type);
+      color = err ? FAIL_RED : PROTO_COLORS.ICMP;
+    } else if (pkt.dns_qr === 1 && (pkt.dns_rcode === 2 || pkt.dns_rcode === 3)) {
+      color = FAIL_RED;
+    }
+    if (pkt.retrans) color = FAIL_RED;
+    return color;
+  }
+
+  /** Re-tint all live vehicles, flares, and lane glows in place after theme switch. */
+  recolorTheme() {
+    for (const [type, pool] of Object.entries(this.pools)) {
+      for (const rec of pool.active.values()) {
+        const m = rec.meta;
+        if (!m) continue;
+        if (m.aggregate) {
+          let dominant = 'OTHER', max = 0;
+          for (const [proto, n] of Object.entries(m.protos)) {
+            if (n > max) { max = n; dominant = proto; }
+          }
+          rec.baseColor = PROTO_COLORS[dominant] ?? PROTO_COLORS.OTHER;
+        } else {
+          rec.baseColor = this._colorForPacket(type, m);
+        }
+        pool.tint(rec.idx, this.displayColor(rec));
+      }
+    }
+    for (const rec of this.flares.active.values()) {
+      const kind = rec.meta?.flowEvent;
+      const color = kind === 'refused' || kind === 'nxdomain' ? FAIL_RED
+        : kind === 'servfail' ? (FAIL_RED === 0xef4444 ? 0xf43f5e : FAIL_RED)
+        : 0xfbbf24;
+      this.flares.mesh.setColorAt(rec.idx, new THREE.Color(color));
+    }
+    if (this.flares.mesh.instanceColor) this.flares.mesh.instanceColor.needsUpdate = true;
+    for (const g of this.glow) {
+      const laneKey = g.key.split('|')[0];
+      g.mat.color.setHex(LANE_REPR[laneKey] ?? PROTO_COLORS.OTHER);
+    }
+  }
+
+  /** Normalized inbound/outbound lane load for kinetic chevrons & portal curtains. */
+  getDirectionLoad() {
+    let inSum = 0, outSum = 0;
+    for (const [k, v] of this.laneLoad) {
+      if (k.endsWith('|in')) inSum += v;
+      else outSum += v;
+    }
+    return { inLoad: Math.min(inSum / 55, 1.5), outLoad: Math.min(outSum / 55, 1.5) };
+  }
+
+  /** Click-to-spotlight: sel = {type:'flow'|'host'|'proto'|'dir'|'lane', key} or null.
    *  Matching vehicles keep their color, the rest of the road dims. */
   setHighlight(sel) {
     if (sel?.key === this.highlight?.key && sel?.type === this.highlight?.type) return;
@@ -316,9 +374,18 @@ export class TrafficController {
     let match = false;
     if (m) {
       if (m.aggregate) {
-        match = m.samples.some((s) => type === 'flow' ? flowKeyOf(s) === key : s.src === key || s.dst === key);
+        if (type === 'proto') match = !!m.protos?.[key];
+        else if (type === 'dir') match = m.dir === key;
+        else if (type === 'lane') match = m.lane === key;
+        else match = m.samples.some((s) => type === 'flow' ? flowKeyOf(s) === key : s.src === key || s.dst === key);
       } else if (type === 'flow') {
         match = flowKeyOf(m) === key;
+      } else if (type === 'proto') {
+        match = m.proto === key;
+      } else if (type === 'dir') {
+        match = m.dir === key;
+      } else if (type === 'lane') {
+        match = laneFor(m) === key;
       } else {
         match = m.src === key || m.dst === key;
       }
