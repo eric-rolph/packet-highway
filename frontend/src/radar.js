@@ -118,13 +118,12 @@ export class TopologyRadar {
     g.textBaseline = 'middle';
     g.fillText('YOU', cx, cy);
 
-    // Draw remote nodes & crisp truncated labels
-    g.font = '9px ui-monospace, Consolas, monospace';
+    // Draw remote nodes first so text pills stay crisp above arcs
     for (const n of this.nodes) {
       g.beginPath();
       g.arc(n.x, n.y, n.r, 0, Math.PI * 2);
       g.fillStyle = activeHost === n.ip ? '#ffffff' : n.color;
-      g.globalAlpha = activeHost && activeHost !== n.ip ? 0.35 : 0.92;
+      g.globalAlpha = activeHost && activeHost !== n.ip ? 0.35 : 0.94;
       g.fill();
       g.globalAlpha = 1;
       if (n.bad || activeHost === n.ip) {
@@ -132,26 +131,62 @@ export class TopologyRadar {
         g.lineWidth = 1.5;
         g.stroke();
       }
-      const short = n.label.length > 15 ? n.label.slice(0, 14) + '…' : n.label;
+    }
+
+    // Place labels radially outward with simple vertical collision nudging
+    g.font = '9px ui-monospace, Consolas, monospace';
+    const placed = [];
+    for (const n of this.nodes) {
+      const short = n.label.length > 14 ? n.label.slice(0, 13) + '…' : n.label;
       const tw = g.measureText(short).width;
-      const onRight = n.x >= cx + 8;
-      const onLeft = n.x <= cx - 8;
-      let lx, ly;
-      if (onRight && n.x + n.r + 5 + tw <= w - 6) {
-        g.textAlign = 'left';
-        lx = n.x + n.r + 5;
-        ly = n.y;
-      } else if (onLeft && n.x - n.r - 5 - tw >= 6) {
-        g.textAlign = 'right';
-        lx = n.x - n.r - 5;
+      const th = 11;
+      const dx = n.x - cx;
+      const dy = n.y - cy;
+      let align = 'center';
+      let lx = n.x;
+      let ly = n.y;
+      if (Math.abs(dx) > Math.abs(dy) * 0.55) {
+        if (dx > 0) {
+          align = 'left';
+          lx = Math.min(w - tw - 6, n.x + n.r + 6);
+        } else {
+          align = 'right';
+          lx = Math.max(tw + 6, n.x - n.r - 6);
+        }
         ly = n.y;
       } else {
-        g.textAlign = 'center';
+        align = 'center';
         lx = Math.max(tw / 2 + 6, Math.min(w - tw / 2 - 6, n.x));
-        ly = n.y < cy ? Math.max(10, n.y - n.r - 7) : Math.min(h - 8, n.y + n.r + 10);
+        ly = dy < 0 ? Math.max(10, n.y - n.r - 8) : Math.min(h - 9, n.y + n.r + 10);
       }
-      g.fillStyle = '#d8e6f6';
-      g.fillText(short, lx, ly);
+
+      const boxFor = (cxPos, cyPos) => {
+        const left = align === 'left' ? cxPos : align === 'right' ? cxPos - tw : cxPos - tw / 2;
+        return { l: left - 2, r: left + tw + 2, t: cyPos - th / 2, b: cyPos + th / 2 };
+      };
+      const overlapsAny = (box) => placed.some((o) => !(box.r < o.l || box.l > o.r || box.b < o.t || box.t > o.b));
+
+      // Try up to 4 small vertical nudges to eliminate label collisions at 10-host density
+      let bestY = ly;
+      let bestBox = boxFor(lx, ly);
+      if (overlapsAny(bestBox)) {
+        const stepDir = dy < 0 ? -1 : 1;
+        for (let k = 1; k <= 4; k++) {
+          for (const sgn of [stepDir, -stepDir]) {
+            const tryY = Math.max(9, Math.min(h - 8, ly + sgn * k * 12));
+            const b = boxFor(lx, tryY);
+            if (!overlapsAny(b)) { bestY = tryY; bestBox = b; k = 99; break; }
+          }
+        }
+      }
+      placed.push(bestBox);
+
+      // Subtle dark backing pill prevents node dots or arcs cutting through characters
+      g.fillStyle = 'rgba(4, 10, 20, 0.8)';
+      g.fillRect(bestBox.l, bestBox.t, bestBox.r - bestBox.l, bestBox.b - bestBox.t);
+      g.textAlign = align;
+      g.fillStyle = n.bad ? '#fecaca' : '#e2eefb';
+      g.fillText(short, lx, bestY);
     }
 
     if (!this.nodes.length) {
