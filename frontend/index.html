@@ -83,6 +83,7 @@
           <option value="2">2×</option>
           <option value="3">3×</option>
         </select>
+        <button id="btn-live-inspect" class="tool" title="Search and inspect recent live packets" aria-expanded="false" aria-controls="explorer">Packets</button>
         <button id="btn-capture"
                 class="shrink-0 px-3 py-1.5 rounded-md font-bold bg-emerald-500/90 hover:bg-emerald-400 text-emerald-950 transition-colors whitespace-nowrap cursor-pointer">
           Start
@@ -209,11 +210,13 @@
           <button id="radar-close" type="button" aria-label="Close host radar" class="text-slate-400 hover:text-slate-100 text-base leading-none px-1 cursor-pointer">×</button>
         </div>
         <canvas id="radar-canvas" width="248" height="186"></canvas>
-        <div class="text-[10px] text-slate-500 mt-1 text-center">Click any host to spotlight its traffic</div>
+        <div class="text-[10px] text-slate-400 mt-1 text-center">
+          <span class="text-cyan-300">↓ In</span> · <span class="text-fuchsia-300">↑ Out</span> · <span class="text-red-400">● Alert</span> · click to spotlight
+        </div>
       </aside>
 
       <aside id="explorer" hidden class="panel pointer-events-auto" aria-label="Capture packets">
-        <div class="tray-heading"><h2>Capture packets</h2><button id="x-close" aria-label="Close packet list">×</button></div>
+        <div class="tray-heading"><h2 id="x-title">Capture packets</h2><button id="x-refresh" hidden class="tool" type="button" title="Refresh live snapshot">↻</button><button id="x-close" aria-label="Close packet list">×</button></div>
         <div class="filters">
           <input type="search" id="x-query" aria-label="Search packets" placeholder="IP, port, DNS name, SNI or #id" />
           <select id="x-proto" aria-label="Protocol"></select>
@@ -322,7 +325,7 @@
 
   <!-- Live freeze-frame indicator -->
   <button id="frozen-pill" type="button" class="hidden fixed bottom-14 left-1/2 -translate-x-1/2 z-40 panel px-4 py-1.5 text-xs font-bold text-cyan-300 border-cyan-500/50 hover:bg-cyan-500/20 transition-colors pointer-events-auto cursor-pointer shadow-lg">
-    Road frozen · Resume
+    Road frozen · Live stats counting · Resume
   </button>
 
   <script type="module" src="./src/main.js"></script>

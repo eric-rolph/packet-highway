@@ -7,7 +7,7 @@ import { FlowTracker } from '../frontend/src/flows.js';
 import { DnsTracker } from '../frontend/src/dns.js';
 import { flowKeyOf } from '../frontend/src/config.js';
 import { filterPackets } from '../frontend/src/explorer.js';
-import { fmtDur } from '../frontend/src/ui.js';
+import { fmtDur, wiresharkFilterFor } from '../frontend/src/ui.js';
 import { computeBuckets } from '../frontend/src/histogram.js';
 
 const syn = {
@@ -182,4 +182,11 @@ test('setTheme updates palette, FAIL_RED, and LEGEND live in place without reloa
   } finally {
     cfg.setTheme(prevTheme);
   }
+});
+
+test('wiresharkFilterFor emits symmetric bidirectional ports for inbound & outbound packets', () => {
+  const f = wiresharkFilterFor({
+    transport: 'TCP', src: '140.82.114.4', dst: '192.168.1.42', sport: 443, dport: 51234,
+  });
+  assert.equal(f, 'tcp && ip.addr == 140.82.114.4 && ip.addr == 192.168.1.42 && tcp.port == 443 && tcp.port == 51234');
 });

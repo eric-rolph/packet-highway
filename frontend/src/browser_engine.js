@@ -91,18 +91,100 @@ function makePkt(overrides) {
     size: 512,
     flags: 'PA',
     ttl: 64,
+    l2: 'ETH',
+    vlan: null,
     icmp_type: null,
     icmp_code: null,
+    icmp_id: null,
+    icmp_seq: null,
+    arp_op: null,
     dns_id: null,
     dns_qr: null,
     dns_rcode: null,
     dns_qname: null,
+    dns_qtype: null,
+    dns_answers: null,
+    dns_ttl: null,
     seq: null,
+    ack: null,
+    win: null,
+    mss: null,
     plen: null,
     sni: null,
+    tls_ver: null,
+    tls_alpn: null,
+    quic: null,
+    http_info: null,
+    raw_hex: null,
+    layer_offs: null,
     dir: 'out',
     ...overrides,
   };
+}
+
+const DOMAIN_TO_IP = Object.fromEntries(DEMO_HOSTS.filter((h) => h.sni).map((h) => [h.sni, h.ip]));
+
+function hexBytes(u8, off, len) {
+  let s = '';
+  const n = Math.min(len, u8.length - off);
+  for (let i = 0; i < n; i++) s += u8[off + i].toString(16).padStart(2, '0');
+  return s;
+}
+
+function ipToBytes(ip) {
+  const m = ip?.split('.');
+  if (!m || m.length !== 4) return [192, 168, 1, 42];
+  return m.map((x) => parseInt(x, 10) & 255);
+}
+
+/** Generate a realistic minimal synthetic frame header preview for Demo mode Hex/ASCII view. */
+function synthFramePreview(p) {
+  if (!p.src || p.src.includes(':')) return { raw_hex: null, layer_offs: null };
+  const isTcp = p.transport === 'TCP';
+  const isUdp = p.transport === 'UDP';
+  const l4Len = isTcp ? 20 : isUdp ? 8 : p.transport === 'ICMP' ? 8 : 0;
+  const total = 14 + 20 + l4Len + 16;
+  const buf = new Uint8Array(total);
+  const dv = new DataView(buf.buffer);
+  const dmac = (p.dmac || GW_MAC).split(':').map((x) => parseInt(x, 16) || 0);
+  const smac = (p.smac || LOCAL_MAC).split(':').map((x) => parseInt(x, 16) || 0);
+  buf.set(dmac.slice(0, 6), 0);
+  buf.set(smac.slice(0, 6), 6);
+  dv.setUint16(12, p.transport === 'ARP' ? 0x0806 : 0x0800, false);
+  // IPv4 header
+  buf[14] = 0x45;
+  dv.setUint16(16, Math.min(p.size || 60, 65535), false);
+  buf[22] = p.ttl ?? 64;
+  buf[23] = isTcp ? 6 : isUdp ? 17 : p.transport === 'ICMP' ? 1 : 0;
+  buf.set(ipToBytes(p.src), 26);
+  buf.set(ipToBytes(p.dst), 30);
+  if (isTcp) {
+    dv.setUint16(34, p.sport ?? 0, false);
+    dv.setUint16(36, p.dport ?? 0, false);
+    dv.setUint32(38, p.seq ?? 0, false);
+    dv.setUint32(42, p.ack ?? 0, false);
+    buf[46] = 0x50;
+    const f = p.flags || '';
+    buf[47] = (f.includes('F') ? 1 : 0) | (f.includes('S') ? 2 : 0) | (f.includes('R') ? 4 : 0) |
+              (f.includes('P') ? 8 : 0) | (f.includes('A') ? 16 : 0) | (f.includes('U') ? 32 : 0) |
+              (f.includes('E') ? 64 : 0) | (f.includes('C') ? 128 : 0);
+    dv.setUint16(48, p.win ?? 65535, false);
+  } else if (isUdp) {
+    dv.setUint16(34, p.sport ?? 0, false);
+    dv.setUint16(36, p.dport ?? 0, false);
+    dv.setUint16(38, Math.max(8, (p.size || 42) - 34), false);
+  } else if (p.transport === 'ICMP') {
+    buf[34] = p.icmp_type ?? 8;
+    buf[35] = p.icmp_code ?? 0;
+    dv.setUint16(38, p.icmp_id ?? 1, false);
+    dv.setUint16(40, p.icmp_seq ?? 1, false);
+  }
+  const tag = (p.sni || p.dns_qname || p.http_info || p.quic || p.proto || '').slice(0, 16);
+  const l4PayloadOff = 14 + 20 + l4Len;
+  for (let i = 0; i < tag.length && l4PayloadOff + i < total; i++) {
+    buf[l4PayloadOff + i] = tag.charCodeAt(i) & 0x7f;
+  }
+  return { raw_hex: hexBytes(buf, 0, Math.min(total, l4PayloadOff + Math.max(tag.length, 4))), layer_offs: [14, l4Len ? 34 : -1, l4Len ? l4PayloadOff : -1] };
 }
 
 const SCAN_PORTS = [21, 22, 23, 25, 80, 110, 139, 443, 445, 1433, 3306, 3389, 5432, 6379, 8080, 8443, 9200, 27017];
@@ -152,24 +234,28 @@ export class SynthEmitter {
     const out = [];
     if (scenario === 'synflood') {
       const attacker = ATTACKER_IPS[Math.floor(Math.random() * ATTACKER_IPS.length)];
-      const sp = this.nextPort();
       const targetPort = Math.random() < 0.7 ? 443 : 8443;
+      let firstSp = 0;
       for (let k = 0; k < 4; k++) {
-        out.push(makePkt({
+        // Distinct ephemeral port per spoofed SYN — prevents bogus SYN-retry counts
+        const sp = this.nextPort();
+        if (k === 0) firstSp = sp;
+        const p = makePkt({
           id: this.pid++, ts: now, src: attacker, dst: LOCAL_IP,
-          smac: GW_MAC, dmac: LOCAL_MAC, sport: sp + k, dport: targetPort,
+          smac: GW_MAC, dmac: LOCAL_MAC, sport: sp, dport: targetPort,
           proto: 'HTTPS', transport: 'TCP', size: 66, flags: 'S',
-          seq: (this.seq += 100), plen: 0, dir: 'in',
-        }));
+          seq: (this.seq += 100), ack: 0, win: 64240, mss: 1460, plen: 0, dir: 'in',
+        });
+        Object.assign(p, synthFramePreview(p));
+        out.push(p);
       }
       if (Math.random() < 0.35) {
-        this.pending.push({
-          at: now + 0.02,
-          pkt: makePkt({
-            src: LOCAL_IP, dst: attacker, sport: targetPort, dport: sp,
-            proto: 'HTTPS', transport: 'TCP', size: 60, flags: 'RA', seq: 0, plen: 0, dir: 'out',
-          }),
+        const rst = makePkt({
+          src: LOCAL_IP, dst: attacker, sport: targetPort, dport: firstSp,
+          proto: 'HTTPS', transport: 'TCP', size: 60, flags: 'RA', seq: 0, ack: 1, win: 0, plen: 0, dir: 'out',
         });
+        Object.assign(rst, synthFramePreview(rst));
+        this.pending.push({ at: now + 0.02, pkt: rst });
       }
       return out;
     }
@@ -180,29 +266,29 @@ export class SynthEmitter {
       const sp = this.nextPort();
       const roll = Math.random();
       const qname = BAD_DOMAINS[Math.floor(Math.random() * BAD_DOMAINS.length)];
-      out.push(makePkt({
+      const q = makePkt({
         id: this.pid++, ts: now, src: LOCAL_IP, dst: resolver, sport: sp, dport: 53,
         proto: 'DNS', transport: 'UDP', size: 86, flags: '',
-        dns_id: qid, dns_qr: 0, dns_rcode: 0, dns_qname: qname, dir: 'out',
-      }));
+        dns_id: qid, dns_qr: 0, dns_rcode: 0, dns_qname: qname, dns_qtype: 'A', dir: 'out',
+      });
+      Object.assign(q, synthFramePreview(q));
+      out.push(q);
       if (roll < 0.45) {
-        this.pending.push({
-          at: now + 0.03,
-          pkt: makePkt({
-            src: resolver, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 53, dport: sp,
-            proto: 'DNS', transport: 'UDP', size: 124, flags: '',
-            dns_id: qid, dns_qr: 1, dns_rcode: 3, dns_qname: qname, dir: 'in',
-          }),
+        const r = makePkt({
+          src: resolver, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 53, dport: sp,
+          proto: 'DNS', transport: 'UDP', size: 124, flags: '',
+          dns_id: qid, dns_qr: 1, dns_rcode: 3, dns_qname: qname, dns_qtype: 'A', dir: 'in',
         });
+        Object.assign(r, synthFramePreview(r));
+        this.pending.push({ at: now + 0.03, pkt: r });
       } else if (roll < 0.78) {
-        this.pending.push({
-          at: now + 0.05,
-          pkt: makePkt({
-            src: resolver, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 53, dport: sp,
-            proto: 'DNS', transport: 'UDP', size: 112, flags: '',
-            dns_id: qid, dns_qr: 1, dns_rcode: 2, dns_qname: qname, dir: 'in',
-          }),
+        const r = makePkt({
+          src: resolver, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 53, dport: sp,
+          proto: 'DNS', transport: 'UDP', size: 112, flags: '',
+          dns_id: qid, dns_qr: 1, dns_rcode: 2, dns_qname: qname, dns_qtype: 'A', dir: 'in',
         });
+        Object.assign(r, synthFramePreview(r));
+        this.pending.push({ at: now + 0.05, pkt: r });
       }
       // else: silent timeout!
       return out;
@@ -212,20 +298,21 @@ export class SynthEmitter {
       const scanner = '198.51.100.99';
       const sp = this.nextPort();
       const port = SCAN_PORTS[this.scanIdx++ % SCAN_PORTS.length];
-      out.push(makePkt({
+      const s = makePkt({
         id: this.pid++, ts: now, src: scanner, dst: LOCAL_IP,
         smac: GW_MAC, dmac: LOCAL_MAC, sport: sp, dport: port,
         proto: classify('TCP', sp, port), transport: 'TCP',
-        size: 66, flags: 'S', seq: (this.seq += 64), plen: 0, dir: 'in',
-      }));
-      this.pending.push({
-        at: now + 0.02,
-        pkt: makePkt({
-          src: LOCAL_IP, dst: scanner, sport: port, dport: sp,
-          proto: classify('TCP', port, sp), transport: 'TCP',
-          size: 60, flags: 'RA', seq: 0, plen: 0, dir: 'out',
-        }),
+        size: 66, flags: 'S', seq: (this.seq += 64), ack: 0, win: 1024, mss: 1460, plen: 0, dir: 'in',
       });
+      Object.assign(s, synthFramePreview(s));
+      out.push(s);
+      const r = makePkt({
+        src: LOCAL_IP, dst: scanner, sport: port, dport: sp,
+        proto: classify('TCP', port, sp), transport: 'TCP',
+        size: 60, flags: 'RA', seq: 0, ack: s.seq + 1, win: 0, plen: 0, dir: 'out',
+      });
+      Object.assign(r, synthFramePreview(r));
+      this.pending.push({ at: now + 0.02, pkt: r });
       return out;
     }
 
@@ -234,14 +321,17 @@ export class SynthEmitter {
       const sp = this.nextPort();
       const isQuic = Math.random() < 0.45;
       for (let k = 0; k < 10; k++) {
-        out.push(makePkt({
+        const p = makePkt({
           id: this.pid++, ts: now, src: h.ip, dst: LOCAL_IP,
           smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
           proto: 'HTTPS', transport: isQuic ? 'UDP' : 'TCP',
           size: 1320 + Math.floor(Math.random() * 140),
-          flags: isQuic ? '' : 'PA', seq: (this.seq += 1380), plen: 1380,
-          sni: h.sni, dir: 'in',
-        }));
+          flags: isQuic ? '' : 'PA', seq: isQuic ? null : (this.seq += 1380),
+          ack: isQuic ? null : 1001, win: isQuic ? null : 65535, plen: isQuic ? null : 1380,
+          sni: h.sni, quic: isQuic ? 'QUIC v1' : null, dir: 'in',
+        });
+        Object.assign(p, synthFramePreview(p));
+        out.push(p);
       }
       return out;
     }
@@ -250,28 +340,29 @@ export class SynthEmitter {
       const h = DEMO_HOSTS[0];
       const sp = this.nextPort();
       const baseSeq = (this.seq += 5000);
-      // Original segment + immediate duplicate retransmission
-      out.push(makePkt({
+      const p1 = makePkt({
         id: this.pid++, ts: now, src: h.ip, dst: LOCAL_IP,
         smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
         proto: 'HTTPS', transport: 'TCP', size: 1454, flags: 'PA',
-        seq: baseSeq, plen: 1400, sni: h.sni, dir: 'in',
-      }));
-      this.pending.push({
-        at: now + 0.08,
-        pkt: makePkt({
-          src: h.ip, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
-          proto: 'HTTPS', transport: 'TCP', size: 1454, flags: 'PA',
-          seq: baseSeq, plen: 1400, sni: h.sni, dir: 'in',
-        }),
+        seq: baseSeq, ack: 4001, win: 64240, plen: 1400, sni: h.sni, dir: 'in',
       });
-      // Broadcast storm burst
+      Object.assign(p1, synthFramePreview(p1));
+      out.push(p1);
+      const p2 = makePkt({
+        src: h.ip, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
+        proto: 'HTTPS', transport: 'TCP', size: 1454, flags: 'PA',
+        seq: baseSeq, ack: 4001, win: 64240, plen: 1400, sni: h.sni, dir: 'in',
+      });
+      Object.assign(p2, synthFramePreview(p2));
+      this.pending.push({ at: now + 0.08, pkt: p2 });
       for (let k = 0; k < 6; k++) {
-        out.push(makePkt({
+        const b = makePkt({
           id: this.pid++, ts: now, src: LOCAL_IP, dst: '255.255.255.255',
           smac: LOCAL_MAC, dmac: 'ff:ff:ff:ff:ff:ff', sport: 68, dport: 67,
           proto: 'DHCP', transport: 'UDP', size: 342, flags: '', dir: 'out',
-        }));
+        });
+        Object.assign(b, synthFramePreview(b));
+        out.push(b);
       }
       return out;
     }
@@ -302,66 +393,91 @@ export class SynthEmitter {
     }
 
     const r = Math.random();
-    if (r < 0.42) {
-      // HTTPS / TLS flow (ClientHello + inbound response stream)
+    const emit = (overrides) => {
+      const p = makePkt(overrides);
+      Object.assign(p, synthFramePreview(p));
+      return p;
+    };
+    if (r < 0.39) {
+      // HTTPS / TLS 1.3 flow (ClientHello + inbound response stream)
       const h = DEMO_HOSTS[Math.floor(Math.random() * 5)];
       const sp = this.nextPort();
       const s0 = (this.seq += 4000);
-      out.push(makePkt({
+      out.push(emit({
         id: this.pid++, ts: now, src: LOCAL_IP, dst: h.ip, sport: sp, dport: 443,
-        proto: 'HTTPS', transport: 'TCP', size: 74, flags: 'S', seq: s0, plen: 0, dir: 'out',
+        proto: 'HTTPS', transport: 'TCP', size: 74, flags: 'S', seq: s0, ack: 0, win: 64240, mss: 1460, plen: 0, dir: 'out',
       }));
       this.pending.push({
         at: now + 0.03 + Math.random() * 0.04,
-        pkt: makePkt({
+        pkt: emit({
           src: h.ip, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
-          proto: 'HTTPS', transport: 'TCP', size: 74, flags: 'SA', seq: 80000, plen: 0, dir: 'in',
+          proto: 'HTTPS', transport: 'TCP', size: 74, flags: 'SA', seq: 80000, ack: s0 + 1, win: 65535, mss: 1460, plen: 0, dir: 'in',
         }),
       });
       this.pending.push({
         at: now + 0.08,
-        pkt: makePkt({
+        pkt: emit({
           src: LOCAL_IP, dst: h.ip, sport: sp, dport: 443, proto: 'HTTPS', transport: 'TCP',
-          size: 312, flags: 'PA', seq: s0 + 1, plen: 258, sni: h.sni, dir: 'out',
+          size: 312, flags: 'PA', seq: s0 + 1, ack: 80001, win: 64240, plen: 258,
+          sni: h.sni, tls_ver: 'TLS 1.3', tls_alpn: 'h2', dir: 'out',
         }),
       });
       const chunks = 2 + Math.floor(Math.random() * 5);
       for (let k = 0; k < chunks; k++) {
         this.pending.push({
           at: now + 0.14 + k * 0.05,
-          pkt: makePkt({
+          pkt: emit({
             src: h.ip, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
             proto: 'HTTPS', transport: 'TCP', size: 900 + Math.floor(Math.random() * 560),
-            flags: 'PA', seq: 80001 + k * 1400, plen: 1400, sni: h.sni, dir: 'in',
+            flags: 'PA', seq: 80001 + k * 1400, ack: s0 + 259, win: 65535, plen: 1400, sni: h.sni, dir: 'in',
           }),
         });
       }
-      // Occasional single retransmission for visual realism
       if (Math.random() < 0.04) {
         this.pending.push({
           at: now + 0.35,
-          pkt: makePkt({
+          pkt: emit({
             src: h.ip, dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 443, dport: sp,
-            proto: 'HTTPS', transport: 'TCP', size: 1454, flags: 'PA', seq: 80001, plen: 1400, dir: 'in',
+            proto: 'HTTPS', transport: 'TCP', size: 1454, flags: 'PA', seq: 80001, ack: s0 + 259, win: 65535, plen: 1400, dir: 'in',
           }),
         });
       }
+    } else if (r < 0.44) {
+      // Cleartext HTTP request/response (orange vans — highlights unencrypted traffic!)
+      const sp = this.nextPort();
+      const s0 = (this.seq += 1200);
+      out.push(emit({
+        id: this.pid++, ts: now, src: LOCAL_IP, dst: '93.184.216.34', sport: sp, dport: 80,
+        proto: 'HTTP', transport: 'TCP', size: 164, flags: 'PA', seq: s0, ack: 4401, win: 64240, plen: 110,
+        http_info: 'GET /health HTTP/1.1 · example.com', dir: 'out',
+      }));
+      this.pending.push({
+        at: now + 0.04,
+        pkt: emit({
+          src: '93.184.216.34', dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 80, dport: sp,
+          proto: 'HTTP', transport: 'TCP', size: 680, flags: 'PA', seq: 4401, ack: s0 + 110, win: 65535, plen: 626,
+          http_info: 'HTTP/1.1 200 OK', dir: 'in',
+        }),
+      });
     } else if (r < 0.62) {
-      // DNS lookup + reply (occasional NXDOMAIN)
+      // DNS lookup + reply (with QTYPE + resolved A answers!)
       const qid = (this.dnsId = (this.dnsId + 1) & 0xffff);
       const sp = this.nextPort();
       const bad = Math.random() < 0.08;
       const qname = bad ? 'stale-node.internal.example' : DEMO_DOMAINS[Math.floor(Math.random() * DEMO_DOMAINS.length)];
-      out.push(makePkt({
+      const ans = !bad && DOMAIN_TO_IP[qname] ? [DOMAIN_TO_IP[qname]] : (!bad ? ['93.184.216.34'] : null);
+      out.push(emit({
         id: this.pid++, ts: now, src: LOCAL_IP, dst: '1.1.1.1', sport: sp, dport: 53,
-        proto: 'DNS', transport: 'UDP', size: 84, flags: '', dns_id: qid, dns_qr: 0, dns_rcode: 0, dns_qname: qname, dir: 'out',
+        proto: 'DNS', transport: 'UDP', size: 84, flags: '', dns_id: qid, dns_qr: 0,
+        dns_rcode: 0, dns_qname: qname, dns_qtype: 'A', dir: 'out',
       }));
       this.pending.push({
         at: now + 0.02 + Math.random() * 0.05,
-        pkt: makePkt({
+        pkt: emit({
           src: '1.1.1.1', dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 53, dport: sp,
           proto: 'DNS', transport: 'UDP', size: 132, flags: '', dns_id: qid, dns_qr: 1,
-          dns_rcode: bad ? 3 : 0, dns_qname: qname, dir: 'in',
+          dns_rcode: bad ? 3 : 0, dns_qname: qname, dns_qtype: 'A',
+          dns_answers: ans, dns_ttl: ans ? 300 : null, dir: 'in',
         }),
       });
     } else if (r < 0.76) {
@@ -369,62 +485,66 @@ export class SynthEmitter {
       const h = DEMO_HOSTS[Math.floor(Math.random() * 5)];
       const sp = this.nextPort();
       const inbound = Math.random() < 0.65;
-      out.push(makePkt({
+      out.push(emit({
         id: this.pid++, ts: now,
         src: inbound ? h.ip : LOCAL_IP, dst: inbound ? LOCAL_IP : h.ip,
         sport: inbound ? 443 : sp, dport: inbound ? sp : 443,
-        proto: 'HTTPS', transport: 'UDP', size: inbound ? 1280 : 420, flags: '', dir: inbound ? 'in' : 'out',
+        proto: 'HTTPS', transport: 'UDP', size: inbound ? 1280 : 420, flags: '',
+        sni: h.sni, quic: Math.random() < 0.3 ? 'QUIC v1' : 'QUIC 1-RTT', dir: inbound ? 'in' : 'out',
       }));
     } else if (r < 0.85) {
       // SSH / SMB / VPN freight
       const h = DEMO_HOSTS[5 + Math.floor(Math.random() * 3)];
       const inbound = Math.random() < 0.5;
       const tr = h.proto === 'VPN' ? 'UDP' : 'TCP';
-      out.push(makePkt({
+      out.push(emit({
         id: this.pid++, ts: now,
         src: inbound ? h.ip : LOCAL_IP, dst: inbound ? LOCAL_IP : h.ip,
         sport: inbound ? h.port : 53110, dport: inbound ? 53110 : h.port,
         proto: h.proto, transport: tr, size: 180 + Math.floor(Math.random() * 1100),
-        flags: tr === 'TCP' ? 'PA' : '', dir: inbound ? 'in' : 'out',
+        flags: tr === 'TCP' ? 'PA' : '', win: tr === 'TCP' ? 64240 : null, dir: inbound ? 'in' : 'out',
       }));
     } else if (r < 0.92) {
       // ICMP patrol police car
-      out.push(makePkt({
+      const icmpSeq = (this.pid & 0xff) + 1;
+      out.push(emit({
         id: this.pid++, ts: now, src: LOCAL_IP, dst: '8.8.8.8', sport: null, dport: null,
-        proto: 'ICMP', transport: 'ICMP', size: 98, flags: '', icmp_type: 8, icmp_code: 0, dir: 'out',
+        proto: 'ICMP', transport: 'ICMP', size: 98, flags: '', icmp_type: 8, icmp_code: 0,
+        icmp_id: 0x1a2b, icmp_seq: icmpSeq, dir: 'out',
       }));
       this.pending.push({
         at: now + 0.04,
-        pkt: makePkt({
+        pkt: emit({
           src: '8.8.8.8', dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: null, dport: null,
-          proto: 'ICMP', transport: 'ICMP', size: 98, flags: '', icmp_type: 0, icmp_code: 0, dir: 'in',
+          proto: 'ICMP', transport: 'ICMP', size: 98, flags: '', icmp_type: 0, icmp_code: 0,
+          icmp_id: 0x1a2b, icmp_seq: icmpSeq, dir: 'in',
         }),
       });
     } else if (r < 0.96) {
       // NTP drone or ARP cart
       if (Math.random() < 0.5) {
-        out.push(makePkt({
+        out.push(emit({
           id: this.pid++, ts: now, src: LOCAL_IP, dst: '162.159.200.1', sport: 123, dport: 123,
           proto: 'NTP', transport: 'UDP', size: 90, flags: '', dir: 'out',
         }));
       } else {
-        out.push(makePkt({
+        out.push(emit({
           id: this.pid++, ts: now, src: LOCAL_IP, dst: '192.168.1.1', sport: null, dport: null,
-          proto: 'ARP', transport: 'ARP', size: 60, flags: '', dir: 'out',
+          proto: 'ARP', transport: 'ARP', size: 60, flags: '', arp_op: 'who-has', dir: 'out',
         }));
       }
     } else {
       // Refused TCP port probe (SYN -> RST) so breakdown shoulder feature shines
       const sp = this.nextPort();
-      out.push(makePkt({
+      out.push(emit({
         id: this.pid++, ts: now, src: LOCAL_IP, dst: '198.51.100.99', sport: sp, dport: 8443,
-        proto: 'HTTPS', transport: 'TCP', size: 66, flags: 'S', seq: (this.seq += 100), plen: 0, dir: 'out',
+        proto: 'HTTPS', transport: 'TCP', size: 66, flags: 'S', seq: (this.seq += 100), ack: 0, win: 64240, mss: 1460, plen: 0, dir: 'out',
       }));
       this.pending.push({
         at: now + 0.03,
-        pkt: makePkt({
+        pkt: emit({
           src: '198.51.100.99', dst: LOCAL_IP, smac: GW_MAC, dmac: LOCAL_MAC, sport: 8443, dport: sp,
-          proto: 'HTTPS', transport: 'TCP', size: 60, flags: 'RA', seq: 0, plen: 0, dir: 'in',
+          proto: 'HTTPS', transport: 'TCP', size: 60, flags: 'RA', seq: 0, ack: 1, win: 0, plen: 0, dir: 'in',
         }),
       });
     }
@@ -557,10 +677,111 @@ export function formatIPv6(dv, off) {
   return `${left}::${right}`;
 }
 
-function extractSni(u8, off, end) {
+const DNS_QTYPES = {
+  1: 'A', 2: 'NS', 5: 'CNAME', 6: 'SOA', 12: 'PTR', 15: 'MX',
+  16: 'TXT', 28: 'AAAA', 33: 'SRV', 64: 'SVCB', 65: 'HTTPS', 255: 'ANY',
+};
+
+const TEXT_DEC = new TextDecoder('utf-8', { fatal: false });
+
+/** RFC 1035 DNS name reader with 0xc0 compression pointer support + loop guard. */
+function readDnsName(u8, dnsBase, start, end) {
+  let p = start;
+  let nextPos = null;
+  const labels = [];
+  for (let guard = 0; guard < 32 && p < end; guard++) {
+    const l = u8[p];
+    if (l === 0) {
+      if (nextPos === null) nextPos = p + 1;
+      break;
+    }
+    if ((l & 0xc0) === 0xc0) {
+      if (p + 1 >= end) break;
+      const ptr = ((l & 0x3f) << 8) | u8[p + 1];
+      if (nextPos === null) nextPos = p + 2;
+      if (dnsBase + ptr >= end || dnsBase + ptr === p) break;
+      p = dnsBase + ptr;
+      continue;
+    }
+    p++;
+    if (p + l > end) break;
+    labels.push(TEXT_DEC.decode(u8.subarray(p, p + l)));
+    p += l;
+  }
+  return { name: labels.length ? labels.join('.').slice(0, 120) : null, endPos: nextPos ?? p };
+}
+
+function parseDns(u8, dv, off, end) {
+  if (end - off < 12) return null;
+  const id = (u8[off] << 8) | u8[off + 1];
+  const fl = (u8[off + 2] << 8) | u8[off + 3];
+  const qr = (fl >> 15) & 1;
+  const rcode = fl & 0x0f;
+  const qdcount = (u8[off + 4] << 8) | u8[off + 5];
+  const ancount = (u8[off + 6] << 8) | u8[off + 7];
+  let qname = null;
+  let qtype = null;
+  let p = off + 12;
+  for (let qi = 0; qi < qdcount && p < end; qi++) {
+    const res = readDnsName(u8, off, p, end);
+    p = res.endPos;
+    if (p + 4 > end) break;
+    const qt = (u8[p] << 8) | u8[p + 1];
+    if (qi === 0) {
+      qname = res.name;
+      qtype = DNS_QTYPES[qt] ?? `TYPE${qt}`;
+    }
+    p += 4;
+  }
+  let answers = null;
+  let ttl = null;
+  if (qr === 1 && ancount > 0) {
+    answers = [];
+    for (let ai = 0; ai < Math.min(ancount, 8) && p < end; ai++) {
+      const rname = readDnsName(u8, off, p, end);
+      p = rname.endPos;
+      if (p + 10 > end) break;
+      const rtype = (u8[p] << 8) | u8[p + 1];
+      const rttl = dv.getUint32(p + 4, false);
+      const rdlen = (u8[p + 8] << 8) | u8[p + 9];
+      p += 10;
+      if (p + rdlen > end) break;
+      if (answers.length < 4) {
+        if (rtype === 1 && rdlen === 4) {
+          answers.push(formatIPv4(u8, p));
+          ttl = ttl === null ? rttl : Math.min(ttl, rttl);
+        } else if (rtype === 28 && rdlen === 16) {
+          answers.push(formatIPv6(dv, p));
+          ttl = ttl === null ? rttl : Math.min(ttl, rttl);
+        } else if (rtype === 5 || rtype === 2 || rtype === 12) {
+          const target = readDnsName(u8, off, p, p + rdlen).name;
+          if (target) {
+            answers.push(target);
+            ttl = ttl === null ? rttl : Math.min(ttl, rttl);
+          }
+        } else if (rtype === 16 && rdlen > 1) {
+          const tlen = u8[p];
+          if (1 + tlen <= rdlen) {
+            answers.push(TEXT_DEC.decode(u8.subarray(p + 1, p + 1 + tlen)).slice(0, 64));
+          }
+        }
+      }
+      p += rdlen;
+    }
+    if (!answers.length) answers = null;
+  }
+  return { id, qr, rcode, qname, qtype, answers, ttl };
+}
+
+function extractTlsInfo(u8, off, end) {
   const len = end - off;
   if (len < 60 || u8[off] !== 0x16 || u8[off + 1] !== 0x03 || u8[off + 5] !== 0x01) return null;
-  let i = off + 9 + 2 + 32;
+  let i = off + 9;
+  const legacyMinor = u8[i + 1];
+  let tls_ver = legacyMinor === 3 ? 'TLS 1.2' : legacyMinor === 2 ? 'TLS 1.1' : legacyMinor === 1 ? 'TLS 1.0' : 'TLS';
+  let sni = null;
+  let tls_alpn = null;
+  i += 2 + 32;
   if (i >= end) return null;
   i += 1 + u8[i];
   if (i + 2 > end) return null;
@@ -577,35 +798,62 @@ function extractSni(u8, off, end) {
     if (etype === 0 && i + 5 <= extEnd) {
       const nlen = (u8[i + 3] << 8) | u8[i + 4];
       if (i + 5 + nlen <= extEnd) {
-        return new TextDecoder().decode(u8.subarray(i + 5, i + 5 + nlen)).slice(0, 120);
+        sni = TEXT_DEC.decode(u8.subarray(i + 5, i + 5 + nlen)).slice(0, 120);
+      }
+    } else if (etype === 0x0010 && i + 3 <= extEnd) {
+      // ALPN protocol list (take first entry, e.g. 'h2', 'http/1.1')
+      const alen = u8[i + 2];
+      if (i + 3 + alen <= extEnd) {
+        tls_alpn = TEXT_DEC.decode(u8.subarray(i + 3, i + 3 + alen)).slice(0, 24);
+      }
+    } else if (etype === 0x002b && i + 1 <= extEnd) {
+      // supported_versions: check for TLS 1.3 (0x0304)
+      const listLen = u8[i];
+      for (let j = i + 1; j + 1 < i + 1 + listLen && j + 1 < extEnd; j += 2) {
+        if (u8[j] === 0x03 && u8[j + 1] === 0x04) { tls_ver = 'TLS 1.3'; break; }
       }
     }
     i += elen;
   }
+  return { sni, tls_ver, tls_alpn };
+}
+
+function detectQuic(u8, dv, off, end) {
+  if (end - off < 6) return null;
+  const b0 = u8[off];
+  if (b0 & 0x80) {
+    const ver = dv.getUint32(off + 1, false);
+    if (ver === 0x00000001) return 'QUIC v1';
+    if (ver === 0x6b3343cf) return 'QUIC v2';
+    return 'QUIC Long';
+  }
+  if (b0 & 0x40) return 'QUIC 1-RTT';
   return null;
 }
 
-function parseDns(u8, off, end) {
-  if (end - off < 12) return null;
-  const id = (u8[off] << 8) | u8[off + 1];
-  const fl = (u8[off + 2] << 8) | u8[off + 3];
-  const qr = (fl >> 15) & 1;
-  const rcode = fl & 0x0f;
-  const qdcount = (u8[off + 4] << 8) | u8[off + 5];
-  let qname = null;
-  if (qdcount > 0) {
-    let p = off + 12;
-    const labels = [];
-    for (let guard = 0; guard < 32 && p < end; guard++) {
-      const l = u8[p++];
-      if (l === 0 || (l & 0xc0) === 0xc0) break;
-      if (p + l > end) break;
-      labels.push(new TextDecoder().decode(u8.subarray(p, p + l)));
-      p += l;
-    }
-    if (labels.length) qname = labels.join('.').slice(0, 120);
-  }
-  return { id, qr, rcode, qname };
+const HTTP_PREFIXES = ['GET ', 'POST ', 'PUT ', 'DELETE ', 'HEAD ', 'PATCH ', 'OPTIONS ', 'HTTP/'];
+function extractHttpInfo(u8, off, end) {
+  const len = Math.min(end - off, 512);
+  if (len < 8) return null;
+  const head = TEXT_DEC.decode(u8.subarray(off, Math.min(off + 10, end)));
+  if (!HTTP_PREFIXES.some((pfx) => head.startsWith(pfx))) return null;
+  const txt = TEXT_DEC.decode(u8.subarray(off, off + len));
+  const lines = txt.split(/\r?\n/);
+  const first = (lines[0] || '').trim().slice(0, 72);
+  const hostLine = lines.find((ln) => ln.toLowerCase().startsWith('host:'));
+  const host = hostLine ? hostLine.slice(5).trim().slice(0, 64) : null;
+  return host ? `${first} · ${host}` : first;
+}
+
+function isVantageCandidate(ip) {
+  if (!ip) return false;
+  const lower = ip.toLowerCase();
+  if (lower === '255.255.255.255' || lower === '0.0.0.0' || lower === '::' || lower === '0:0:0:0:0:0:0:0') return false;
+  if (lower.startsWith('169.254.') || lower.startsWith('fe80:')) return false;
+  const first = parseInt(lower, 10);
+  if (first >= 224 && first <= 239) return false;
+  if (lower.includes(':') && lower.startsWith('ff')) return false;
+  return true;
 }
 
 function decodeFrame(u8, dv, off, capLen, origLen, linkType, ts, pid) {
@@ -614,37 +862,41 @@ function decodeFrame(u8, dv, off, capLen, origLen, linkType, ts, pid) {
   let ethType = null;
   let smac = null;
   let dmac = null;
+  let l2 = 'ETH';
+  let vlan = null;
 
   if (linkType === 1) {
-    // Ethernet II
+    // Ethernet II (with up to 4 stacked 802.1Q / QinQ VLAN tags)
     if (capLen < 14) return null;
+    l2 = 'ETH';
     dmac = formatMac(u8, off);
     smac = formatMac(u8, off + 6);
     ethType = dv.getUint16(off + 12, false);
     l3Off = off + 14;
-    if (ethType === 0x8100 && l3Off + 4 <= end) {
+    for (let t = 0; t < 4 && (ethType === 0x8100 || ethType === 0x88a8 || ethType === 0x9100) && l3Off + 4 <= end; t++) {
+      if (vlan === null) vlan = dv.getUint16(l3Off, false) & 0x0fff;
       ethType = dv.getUint16(l3Off + 2, false);
       l3Off += 4;
     }
   } else if (linkType === 113) {
-    // Linux SLL
     if (capLen < 16) return null;
+    l2 = 'SLL';
     ethType = dv.getUint16(off + 14, false);
     l3Off = off + 16;
   } else if (linkType === 276) {
-    // Linux SLL2
     if (capLen < 20) return null;
+    l2 = 'SLL2';
     ethType = dv.getUint16(off, false);
     l3Off = off + 20;
   } else if (linkType === 0) {
-    // BSD Null/Loopback
     if (capLen < 4) return null;
+    l2 = 'LOOP';
     const fam = dv.getUint32(off, true);
     ethType = fam === 2 ? 0x0800 : 0x86dd;
     l3Off = off + 4;
   } else if (linkType === 101) {
-    // Raw IP
     if (capLen < 1) return null;
+    l2 = 'RAW';
     const ver = u8[off] >> 4;
     ethType = ver === 6 ? 0x86dd : 0x0800;
   } else {
@@ -653,55 +905,109 @@ function decodeFrame(u8, dv, off, capLen, origLen, linkType, ts, pid) {
 
   let src = null, dst = null, ttl = null, transport = 'OTHER', protoNum = null;
   let l4Off = null;
+  let ipEnd = end;
+  let arp_op = null;
 
   if (ethType === 0x0806 && l3Off + 28 <= end) {
     transport = 'ARP';
+    const op = dv.getUint16(l3Off + 6, false);
+    arp_op = op === 1 ? 'who-has' : op === 2 ? 'is-at' : `op-${op}`;
     src = formatIPv4(u8, l3Off + 14);
     dst = formatIPv4(u8, l3Off + 24);
   } else if (ethType === 0x0800 && l3Off + 20 <= end) {
     const ihl = (u8[l3Off] & 0x0f) * 4;
     if (ihl < 20 || l3Off + ihl > end) return null;
+    const totalLen = dv.getUint16(l3Off + 2, false);
+    if (totalLen >= ihl) ipEnd = Math.min(end, l3Off + totalLen);
     ttl = u8[l3Off + 8];
     protoNum = u8[l3Off + 9];
     src = formatIPv4(u8, l3Off + 12);
     dst = formatIPv4(u8, l3Off + 16);
     l4Off = l3Off + ihl;
   } else if (ethType === 0x86dd && l3Off + 40 <= end) {
+    const payloadLen = dv.getUint16(l3Off + 4, false);
+    if (payloadLen > 0) ipEnd = Math.min(end, l3Off + 40 + payloadLen);
     protoNum = u8[l3Off + 6];
     ttl = u8[l3Off + 7];
     src = formatIPv6(dv, l3Off + 8);
     dst = formatIPv6(dv, l3Off + 24);
     l4Off = l3Off + 40;
+    // Walk IPv6 extension headers (Hop-by-Hop, Routing, Fragment, Dest Options)
+    for (let h = 0; h < 8 && l4Off + 2 <= ipEnd; h++) {
+      if (protoNum === 0 || protoNum === 43 || protoNum === 60) {
+        protoNum = u8[l4Off];
+        l4Off += (u8[l4Off + 1] + 1) * 8;
+      } else if (protoNum === 44 && l4Off + 8 <= ipEnd) {
+        protoNum = u8[l4Off];
+        l4Off += 8;
+      } else {
+        break;
+      }
+    }
   } else {
     return null;
   }
 
-  let sport = null, dport = null, flags = '', seq = null, plen = null, sni = null;
-  let icmp_type = null, icmp_code = null;
+  let sport = null, dport = null, flags = '', seq = null, ack = null, win = null, mss = null;
+  let plen = null, sni = null, tls_ver = null, tls_alpn = null, quic = null, http_info = null;
+  let icmp_type = null, icmp_code = null, icmp_id = null, icmp_seq = null;
   let l4PayloadOff = null;
 
-  if (l4Off !== null) {
-    if (protoNum === 6 && l4Off + 20 <= end) {
+  if (l4Off !== null && l4Off <= ipEnd) {
+    if (protoNum === 6 && l4Off + 20 <= ipEnd) {
       transport = 'TCP';
       sport = dv.getUint16(l4Off, false);
       dport = dv.getUint16(l4Off + 2, false);
       seq = dv.getUint32(l4Off + 4, false);
-      const dataOff = (u8[l4Off + 12] >> 4) * 4;
+      ack = dv.getUint32(l4Off + 8, false);
+      const dataOff = Math.max(20, (u8[l4Off + 12] >> 4) * 4);
       const fl = u8[l4Off + 13];
+      // All 8 TCP flags including ECN (ECE / CWR)
       flags = (fl & 0x01 ? 'F' : '') + (fl & 0x02 ? 'S' : '') + (fl & 0x04 ? 'R' : '') +
-              (fl & 0x08 ? 'P' : '') + (fl & 0x10 ? 'A' : '') + (fl & 0x20 ? 'U' : '');
-      l4PayloadOff = l4Off + Math.max(20, dataOff);
-      plen = Math.max(0, end - l4PayloadOff);
-      if (plen > 50 && u8[l4PayloadOff] === 0x16) sni = extractSni(u8, l4PayloadOff, end);
-    } else if (protoNum === 17 && l4Off + 8 <= end) {
+              (fl & 0x08 ? 'P' : '') + (fl & 0x10 ? 'A' : '') + (fl & 0x20 ? 'U' : '') +
+              (fl & 0x40 ? 'E' : '') + (fl & 0x80 ? 'C' : '');
+      win = dv.getUint16(l4Off + 14, false);
+      if (dataOff > 20 && fl & 0x02) {
+        let oi = l4Off + 20;
+        const optEnd = Math.min(l4Off + dataOff, ipEnd);
+        while (oi < optEnd) {
+          const kind = u8[oi];
+          if (kind === 0) break;
+          if (kind === 1) { oi++; continue; }
+          if (oi + 1 >= optEnd) break;
+          const olen = u8[oi + 1];
+          if (olen < 2 || oi + olen > optEnd) break;
+          if (kind === 2 && olen === 4) { mss = dv.getUint16(oi + 2, false); break; }
+          oi += olen;
+        }
+      }
+      l4PayloadOff = l4Off + dataOff;
+      plen = Math.max(0, ipEnd - l4PayloadOff);
+      if (plen > 50 && u8[l4PayloadOff] === 0x16) {
+        const tls = extractTlsInfo(u8, l4PayloadOff, ipEnd);
+        if (tls) { sni = tls.sni; tls_ver = tls.tls_ver; tls_alpn = tls.tls_alpn; }
+      } else if (plen >= 8 && (dport === 80 || dport === 8080 || dport === 8000 || dport === 8008 ||
+                 sport === 80 || sport === 8080 || sport === 8000 || sport === 8008)) {
+        http_info = extractHttpInfo(u8, l4PayloadOff, ipEnd);
+      }
+    } else if (protoNum === 17 && l4Off + 8 <= ipEnd) {
       transport = 'UDP';
       sport = dv.getUint16(l4Off, false);
       dport = dv.getUint16(l4Off + 2, false);
       l4PayloadOff = l4Off + 8;
-    } else if ((protoNum === 1 || protoNum === 58) && l4Off + 2 <= end) {
+      if ((sport === 443 || dport === 443 || sport === 8443 || dport === 8443) && ipEnd - l4PayloadOff >= 6) {
+        quic = detectQuic(u8, dv, l4PayloadOff, ipEnd);
+      }
+    } else if ((protoNum === 1 || protoNum === 58) && l4Off + 2 <= ipEnd) {
       transport = 'ICMP';
       icmp_type = u8[l4Off];
       icmp_code = u8[l4Off + 1];
+      const isEcho = (protoNum === 1 && (icmp_type === 0 || icmp_type === 8)) ||
+                     (protoNum === 58 && (icmp_type === 128 || icmp_type === 129));
+      if (isEcho && l4Off + 8 <= ipEnd) {
+        icmp_id = dv.getUint16(l4Off + 4, false);
+        icmp_seq = dv.getUint16(l4Off + 6, false);
+      }
     }
   }
 
@@ -709,16 +1015,26 @@ function decodeFrame(u8, dv, off, capLen, origLen, linkType, ts, pid) {
   if (transport === 'OTHER' && (protoNum === 50 || protoNum === 51)) proto = 'VPN';
 
   let dns_id = null, dns_qr = null, dns_rcode = null, dns_qname = null;
-  if (proto === 'DNS' && l4PayloadOff !== null && l4PayloadOff < end) {
+  let dns_qtype = null, dns_answers = null, dns_ttl = null;
+  if (proto === 'DNS' && l4PayloadOff !== null && l4PayloadOff < ipEnd) {
     const dnsOff = transport === 'TCP' ? l4PayloadOff + 2 : l4PayloadOff;
-    const d = parseDns(u8, dnsOff, end);
-    if (d) { dns_id = d.id; dns_qr = d.qr; dns_rcode = d.rcode; dns_qname = d.qname; }
+    const d = parseDns(u8, dv, dnsOff, ipEnd);
+    if (d) {
+      dns_id = d.id; dns_qr = d.qr; dns_rcode = d.rcode; dns_qname = d.qname;
+      dns_qtype = d.qtype; dns_answers = d.answers; dns_ttl = d.ttl;
+    }
   }
+
+  const raw_hex = hexBytes(u8, off, Math.min(capLen, 96));
+  const layer_offs = [l3Off - off, l4Off !== null ? l4Off - off : -1, l4PayloadOff !== null ? l4PayloadOff - off : -1];
 
   return makePkt({
     id: pid, ts, src, dst, smac, dmac, sport, dport, transport, proto,
-    size: origLen, flags, ttl, icmp_type, icmp_code,
-    dns_id, dns_qr, dns_rcode, dns_qname, seq, plen, sni, dir: 'out',
+    size: origLen, flags, ttl, l2, vlan,
+    icmp_type, icmp_code, icmp_id, icmp_seq, arp_op,
+    dns_id, dns_qr, dns_rcode, dns_qname, dns_qtype, dns_answers, dns_ttl,
+    seq, ack, win, mss, plen, sni, tls_ver, tls_alpn, quic, http_info,
+    raw_hex, layer_offs, dir: 'out',
   });
 }
 
@@ -815,13 +1131,16 @@ export function parsePcapBuffer(buffer, filename = 'capture.pcap', limit = 50000
 
   if (!packets.length) throw new Error('No parseable IP/ARP packets found in this capture.');
 
-  // Infer vantage point (most frequent private address)
+  // Infer vantage point (most frequent unicast address, private preferred)
   const counts = new Map();
   for (const p of packets) {
     if (p.src) counts.set(p.src, (counts.get(p.src) || 0) + 1);
     if (p.dst) counts.set(p.dst, (counts.get(p.dst) || 0) + 1);
   }
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([ip]) => ip);
+  const ranked = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([ip]) => ip)
+    .filter(isVantageCandidate);
   const vantage = ranked.find(isPrivateIp) ?? ranked[0] ?? null;
   const ref = new Set(vantage ? [vantage] : []);
   for (const p of packets) p.dir = inferDir(p.src, p.dst, ref);

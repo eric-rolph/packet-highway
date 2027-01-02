@@ -41,10 +41,67 @@ export function wiresharkFilterFor(p) {
   }
   if (p.src) parts.push(`${p.src.includes(':') ? 'ipv6' : 'ip'}.addr == ${p.src}`);
   if (p.dst && p.dst !== p.src) parts.push(`${p.dst.includes(':') ? 'ipv6' : 'ip'}.addr == ${p.dst}`);
-  if (p.dport != null && (p.transport === 'TCP' || p.transport === 'UDP')) {
-    parts.push(`${p.transport.toLowerCase()}.port == ${p.dport}`);
+  if (p.transport === 'TCP' || p.transport === 'UDP') {
+    const lp = p.transport.toLowerCase();
+    const ports = [...new Set([p.sport, p.dport].filter((v) => v != null))];
+    for (const port of ports) parts.push(`${lp}.port == ${port}`);
   }
   return parts.join(' && ');
+}
+
+function renderHexDump(rawHex, layerOffs) {
+  if (!rawHex || rawHex.length < 2) return '';
+  const l3 = layerOffs?.[0] ?? 9999;
+  const l4 = layerOffs?.[1] >= 0 ? layerOffs[1] : 9999;
+  const l7 = layerOffs?.[2] >= 0 ? layerOffs[2] : 9999;
+  const clsFor = (idx) => idx < l3 ? 'hx-l2' : idx < l4 ? 'hx-l3' : idx < l7 ? 'hx-l4' : 'hx-l7';
+  const nBytes = Math.floor(rawHex.length / 2);
+  const rows = [];
+  for (let row = 0; row < nBytes; row += 8) {
+    const addr = row.toString(16).padStart(4, '0');
+    const hexCells = [];
+    const asciiCells = [];
+    for (let j = 0; j < 8; j++) {
+      const idx = row + j;
+      if (idx >= nBytes) {
+        hexCells.push('  ');
+        asciiCells.push(' ');
+        continue;
+      }
+      const bHex = rawHex.slice(idx * 2, idx * 2 + 2);
+      const val = parseInt(bHex, 16);
+      const ch = val >= 32 && val <= 126 ? String.fromCharCode(val) : '.';
+      const cls = clsFor(idx);
+      hexCells.push(`<span class="${cls}">${bHex}</span>`);
+      asciiCells.push(`<span class="${cls}">${esc(ch)}</span>`);
+    }
+    rows.push(`${addr}  ${hexCells.join(' ')}  ${asciiCells.join('')}`);
+  }
+  return `
+    <details class="hex-dump">
+      <summary>Frame bytes (first ${nBytes} B)</summary>
+      <div class="hex-legend">
+        <span class="hx-l2">■ L2</span>
+        <span class="hx-l3">■ L3 IP</span>
+        <span class="hx-l4">■ L4</span>
+        <span class="hx-l7">■ Payload</span>
+      </div>
+      <pre class="hex-pre">${rows.join('\n')}</pre>
+    </details>`;
+}
+
+function renderConvTrace(cur, flowPackets) {
+  if (!Array.isArray(flowPackets) || flowPackets.length < 2) return '';
+  const t0 = flowPackets[0].ts;
+  const rows = flowPackets.slice(-6).map((p) => {
+    const dt = Math.round((p.ts - t0) * 1000);
+    const arrow = p.dir === 'in' ? '↓' : '↑';
+    const note = p.sni ? `TLS ${p.sni}` : p.http_info ? p.http_info.slice(0, 22)
+      : p.quic ? p.quic : p.flags ? p.flags : fmtBytes(p.size);
+    const isCur = p.id === cur.id;
+    return `<div class="conv-row${isCur ? ' is-cur' : ''}"><span>+${dt}ms ${arrow} ${esc(p.proto)}</span><span>${esc(note)} · ${fmtBytes(p.size)}</span></div>`;
+  }).join('');
+  return `<div class="conv-trace"><div class="text-[10px] font-bold tracking-wider text-slate-400 mb-1">CONVERSATION TRACE</div>${rows}</div>`;
 }
 
 const ICMP_NAMES_V4 = {
@@ -475,8 +532,8 @@ export class UI {
       <div class="text-slate-400">🚨 Breakdowns on the shoulder = failures
         (<span class="text-amber-300">no answer</span> ·
         <span style="color:${hex(FAIL_RED)}">refused / bad name</span>) — repeats grow them; click for the story</div>
-      <div class="text-slate-500 mt-1">cyan edge → inbound · pink edge → outbound · ×N road-train = burst · lane glow = load</div>
-      <div class="text-slate-500">⏱ click protocols, bandwidth cards, or talkers to spotlight with 3D arcs</div>`);
+      <div class="text-slate-500 mt-1">cyan edge → inbound · pink edge → outbound · amber convoy = SYN flood · red convoy = RST/RTX/DNS!</div>
+      <div class="text-slate-500">⏱ intra-lane spacing = exact timing (lanes run at distinct speeds) · click rows to spotlight with causal 3D arcs</div>`);
     this.el['legend-list'].innerHTML = rows.join('');
   }
 
@@ -657,7 +714,7 @@ export class UI {
     drop.className = dropped > 0 ? 'text-red-400 font-bold' : 'text-slate-100';
   }
 
-  showDetail(meta) {
+  showDetail(meta, flowPackets = null) {
     if (!meta) { this.el['detail-panel'].classList.add('hidden'); return; }
     let html, heading;
     if (meta.flowEvent) {
@@ -668,7 +725,7 @@ export class UI {
       html = this.convoyDetail(meta);
     } else {
       heading = 'PACKET DETAIL';
-      html = this.packetDetail(meta);
+      html = this.packetDetail(meta, flowPackets);
     }
     this.el['detail-title'].textContent = heading;
     this.el['detail-body'].innerHTML = html;
@@ -692,25 +749,33 @@ export class UI {
   }
 
   anatomyStrip(p) {
+    const l2Label = p.l2 ? `L2 ${p.l2}` : (p.smac ? 'L2 ETH' : 'L3 RAW');
     const l3 = p.src?.includes(':') ? 'IPv6' : p.transport === 'ARP' ? 'ARP' : 'IPv4';
     const l4 = p.transport || 'L4';
-    const l7 = p.proto && p.proto !== l4 ? p.proto : null;
+    const l7 = p.quic ? p.quic
+      : p.tls_ver ? `${p.tls_ver}${p.tls_alpn ? ' · ' + p.tls_alpn : ''}`
+      : p.dns_qtype ? `DNS ${p.dns_qtype}`
+      : p.proto && p.proto !== l4 ? p.proto : null;
     const pills = [
-      `<span class="anatomy-pill">L2 ETH</span>`,
+      `<span class="anatomy-pill">${esc(l2Label)}</span>`,
+      ...(p.vlan != null ? [`<span class="anatomy-pill">VLAN ${esc(p.vlan)}</span>`] : []),
       `<span class="anatomy-pill">${esc(l3)}</span>`,
       `<span class="anatomy-pill">${esc(l4)}${p.dport != null ? ':' + esc(p.dport) : ''}</span>`,
     ];
-    if (l7) pills.push(`<span class="anatomy-pill" style="border-color:${PROTO_CSS[l7] ?? '#38bdf8'}">${esc(l7)}</span>`);
+    if (l7) pills.push(`<span class="anatomy-pill" style="border-color:${PROTO_CSS[p.proto] ?? '#38bdf8'}">${esc(l7)}</span>`);
     return `<div class="anatomy-strip">${pills.join('')}</div>`;
   }
 
-  packetDetail(p) {
+  packetDetail(p, flowPackets = null) {
     const flagStr = p.flags
       ? p.flags.split('').map((f) => FLAG_NAMES[f] ?? f).join(' + ')
       : '—';
     const protoColor = PROTO_CSS[p.proto] ?? '#64748b';
     const dnsRow = p.dns_qr != null
-      ? this.row('DNS', esc(`${p.dns_qr === 0 ? 'query' : 'response'}${p.dns_qname ? ' · ' + p.dns_qname : ''}${p.dns_qr === 1 ? ' · ' + ({ 0: 'NOERROR', 2: 'SERVFAIL', 3: 'NXDOMAIN' }[p.dns_rcode] ?? 'rcode ' + p.dns_rcode) : ''}`))
+      ? this.row('DNS', esc(`${p.dns_qr === 0 ? 'query' : 'response'}${p.dns_qtype ? ' ' + p.dns_qtype : ''}${p.dns_qname ? ' · ' + p.dns_qname : ''}${p.dns_qr === 1 ? ' · ' + ({ 0: 'NOERROR', 2: 'SERVFAIL', 3: 'NXDOMAIN' }[p.dns_rcode] ?? 'rcode ' + p.dns_rcode) : ''}`))
+      : '';
+    const dnsAnsRow = Array.isArray(p.dns_answers) && p.dns_answers.length
+      ? this.row('Answers', esc(p.dns_answers.join(', ') + (p.dns_ttl != null ? ` (TTL ${p.dns_ttl}s)` : '')))
       : '';
     const sni = p.sni ?? p._sni;
     const wsFilter = wiresharkFilterFor(p);
@@ -724,18 +789,26 @@ export class UI {
       </div>
       ${this.anatomyStrip(p)}
       ${this.row('Timestamp', esc(fmtTime(p.ts)))}
-      ${this.row('Epoch', esc(p.ts.toFixed(6)))}
       ${this.row('Source IP', `${esc(p.src)}${p.sport != null ? ':' + esc(p.sport) : ''}`)}
       ${this.row('Dest IP', `${esc(p.dst)}${p.dport != null ? ':' + esc(p.dport) : ''}`)}
-      ${this.row('Source MAC', esc(p.smac))}
-      ${this.row('Dest MAC', esc(p.dmac))}
-      ${this.row('Size', `${esc(p.size.toLocaleString())} bytes`)}
-      ${this.row('TTL', esc(p.ttl ?? '—'))}
-      ${this.row('TCP flags', esc(flagStr))}
-      ${p.icmp_type != null ? this.row('ICMP', esc(icmpName(p))) : ''}
+      ${p.smac || p.dmac ? this.row('MACs', esc(`${p.smac ?? '—'} → ${p.dmac ?? '—'}`)) : ''}
+      ${p.vlan != null ? this.row('802.1Q VLAN', esc(`ID ${p.vlan}`)) : ''}
+      ${this.row('Size', `${esc(p.size.toLocaleString())} B${p.plen != null ? ` (${p.plen.toLocaleString()} B payload)` : ''}`)}
+      ${this.row('TTL / Hop', esc(p.ttl ?? '—'))}
+      ${p.transport === 'TCP' ? this.row('TCP flags', esc(flagStr)) : ''}
+      ${p.seq != null ? this.row('Seq / Ack', esc(`${p.seq.toLocaleString()} / ${p.ack != null ? p.ack.toLocaleString() : '—'}`)) : ''}
+      ${p.win != null ? this.row('Window', esc(`${p.win.toLocaleString()} B${p.mss != null ? ` · MSS ${p.mss}` : ''}`)) : ''}
+      ${p.icmp_type != null ? this.row('ICMP', esc(icmpName(p) + (p.icmp_id != null ? ` · id=${p.icmp_id} seq=${p.icmp_seq}` : ''))) : ''}
+      ${p.arp_op ? this.row('ARP Op', esc(p.arp_op)) : ''}
       ${dnsRow}
+      ${dnsAnsRow}
+      ${p.http_info ? this.row('HTTP', esc(p.http_info)) : ''}
+      ${p.quic ? this.row('QUIC', esc(p.quic)) : ''}
+      ${p.tls_ver ? this.row('TLS / ALPN', esc(`${p.tls_ver}${p.tls_alpn ? ' · ' + p.tls_alpn : ''}`)) : ''}
       ${sni ? this.row('Server name (SNI)', esc(sni)) : ''}
       ${this.row('Packet #', esc('#' + p.id))}
+      ${renderConvTrace(p, flowPackets)}
+      ${renderHexDump(p.raw_hex, p.layer_offs)}
       <div class="detail-actions">
         <button type="button" data-action="chase">Chase (4)</button>
         ${wsFilter ? `<button type="button" data-action="copy-filter" data-filter="${esc(wsFilter)}">Copy Wireshark</button>` : ''}
@@ -747,9 +820,15 @@ export class UI {
     const protoRows = Object.entries(a.protos).sort((x, y) => y[1] - x[1])
       .map(([proto, n]) => `<span class="badge mr-1 mb-1" style="background:${PROTO_CSS[proto] ?? '#64748b'}22;color:${PROTO_CSS[proto] ?? '#94a3b8'}">${esc(proto)} ×${n}</span>`)
       .join('');
+    const anomalies = [
+      a.synCount ? `<span class="badge mr-1 mb-1 bg-amber-500/20 text-amber-300">SYN ×${a.synCount}</span>` : '',
+      a.rstCount ? `<span class="badge mr-1 mb-1 bg-red-500/20 text-red-300">RST ×${a.rstCount}</span>` : '',
+      a.retransCount ? `<span class="badge mr-1 mb-1 bg-red-500/20 text-red-300">Retrans ×${a.retransCount}</span>` : '',
+      a.dnsErrCount ? `<span class="badge mr-1 mb-1 bg-rose-500/20 text-rose-300">DNS err ×${a.dnsErrCount}</span>` : '',
+    ].filter(Boolean).join('');
     const samples = a.samples.map((p) => `
       <div class="num font-mono text-[10px] text-slate-400 py-0.5 border-b border-slate-800/60">
-        ${esc(p.proto)} ${esc(p.src)}${p.sport ? ':' + p.sport : ''} → ${esc(p.dst)}${p.dport ? ':' + p.dport : ''} · ${p.size} B
+        ${esc(p.proto)} ${esc(p.src)}${p.sport ? ':' + p.sport : ''} → ${esc(p.dst)}${p.dport ? ':' + p.dport : ''} · ${p.size} B${p.flags ? ' ' + esc(p.flags) : ''}
       </div>`).join('');
     return `
       <div class="flex items-center gap-2 mb-2 flex-wrap">
@@ -762,7 +841,8 @@ export class UI {
       ${this.row('Lane', esc(a.lane))}
       ${this.row('Window', `${esc(fmtTime(a.tsFirst))} → ${esc(fmtTime(a.tsLast))}`)}
       ${this.row('Span', `${((a.tsLast - a.tsFirst) * 1000).toFixed(0)} ms`)}
-      <div class="mt-2 mb-1">${protoRows}</div>
+      ${anomalies ? `<div class="mt-2 mb-1">${anomalies}</div>` : ''}
+      <div class="mt-1.5 mb-1">${protoRows}</div>
       <div class="text-slate-500 mt-2 mb-1">First ${a.samples.length} packets:</div>
       ${samples}
       <div class="detail-actions">

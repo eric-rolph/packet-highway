@@ -16,8 +16,12 @@ export function filterPackets(packets, { query = '', proto, dir, flow, kind }) {
     if (kind === 'rst' && !isReset(p)) return false;
     if (kind === 'dns' && !dnsError(p)) return false;
     if (!terms.length) return true;
-    const values = [p.src, p.dst, p.smac, p.dmac, p.proto, p.transport, p.sni, p.dns_qname]
-      .join(' ').toLowerCase();
+    const values = [
+      p.src, p.dst, p.smac, p.dmac, p.proto, p.transport,
+      p.sni, p.dns_qname, p.dns_qtype,
+      Array.isArray(p.dns_answers) ? p.dns_answers.join(' ') : '',
+      p.http_info, p.quic, p.tls_ver, p.tls_alpn, p.l2,
+    ].join(' ').toLowerCase();
     return terms.every(t => {
       if (t.startsWith('#')) return t === `#${p.id}`;
       if (/^\d+$/.test(t)) return Number(t) === p.sport || Number(t) === p.dport;
@@ -32,19 +36,37 @@ function endpoint(ip, port) {
 }
 
 export class Explorer {
-  constructor(ui, jump, clearHighlight) {
+  constructor(ui, jump, clearHighlight, { getLiveSnapshot } = {}) {
     this.ui = ui;
     this.jump = jump;
     this.clearHighlight = clearHighlight;
+    this.getLiveSnapshot = getLiveSnapshot;
+    this.liveMode = false;
     this.panel = byId('explorer');
     this.toggle = byId('inspect');
+    this.liveToggle = byId('btn-live-inspect');
+    this.refreshBtn = byId('x-refresh');
+    this.titleEl = byId('x-title');
     this.results = byId('x-results');
     this.query = byId('x-query');
     this.proto = byId('x-proto');
     this.dir = byId('x-dir');
     this.kinds = [...byId('x-kinds').children];
     this.toggle.onclick = () => this.panel.hidden ? this.open() : this.close();
-    byId('x-close').onclick = () => { this.close(); this.toggle.focus(); };
+    if (this.liveToggle) {
+      this.liveToggle.onclick = () => {
+        if (!this.panel.hidden && this.liveMode) this.close();
+        else this.openLive();
+      };
+    }
+    if (this.refreshBtn) {
+      this.refreshBtn.onclick = () => { if (this.liveMode) this.openLive(); };
+    }
+    byId('x-close').onclick = () => {
+      const target = this.liveMode ? this.liveToggle : this.toggle;
+      this.close();
+      target?.focus();
+    };
     byId('x-prev').onclick = () => this.render(this.page - 1);
     byId('x-next').onclick = () => this.render(this.page + 1);
     byId('x-flow').onclick = () => { this.flow = null; this.filter(); };
@@ -57,7 +79,7 @@ export class Explorer {
       const btn = e.target.closest('[data-row]');
       if (!btn) return;
       this.selected = this.matches[Number(btn.dataset.row)];
-      this.jump(this.selected);
+      this.jump(this.selected, this.liveMode);
       this.render(this.page, true);
     };
     ui.addConversation = p => {
@@ -75,7 +97,7 @@ export class Explorer {
       this.flow = flowKeyOf(p);
       this.open();
       this.selected = p;
-      this.jump(p);
+      this.jump(p, this.liveMode);
       this.render(Math.max(0, Math.floor(this.matches.indexOf(p) / PAGE)), true);
     };
     return b;
@@ -83,12 +105,38 @@ export class Explorer {
 
   load(data) {
     this.close();
+    this.liveMode = false;
     this.data = data;
     this.toggle.hidden = false;
+    if (this.titleEl) this.titleEl.textContent = 'Capture packets';
+    if (this.refreshBtn) this.refreshBtn.hidden = true;
     this.proto.replaceChildren(new Option('All protocols', ''));
     const protocols = new Set(data.packets.map(p => p.proto));
     for (const name of [...protocols].sort()) this.proto.add(new Option(name, name));
     this.reset();
+  }
+
+  openLive() {
+    const snap = this.getLiveSnapshot?.();
+    if (!snap || !snap.packets.length) {
+      this.ui.toast('No live packets captured yet — wait a moment and retry.', 'info');
+      return;
+    }
+    this.liveMode = true;
+    this.data = snap;
+    if (this.titleEl) this.titleEl.textContent = 'Live packets (buffer)';
+    if (this.refreshBtn) this.refreshBtn.hidden = false;
+    const prevProto = this.proto.value;
+    this.proto.replaceChildren(new Option('All protocols', ''));
+    const protocols = new Set(snap.packets.map(p => p.proto));
+    for (const name of [...protocols].sort()) this.proto.add(new Option(name, name));
+    if ([...protocols].includes(prevProto)) this.proto.value = prevProto;
+    this.ui.showDetail(null);
+    if (this.ui.compact.matches) this.ui.toggleSidebar(false);
+    this.panel.hidden = false;
+    this.liveToggle?.setAttribute('aria-expanded', 'true');
+    this.filter();
+    if (!this.ui.compact.matches) this.query.focus();
   }
 
   clearSelection() {
@@ -103,6 +151,9 @@ export class Explorer {
   }
 
   open() {
+    this.liveMode = false;
+    if (this.titleEl) this.titleEl.textContent = 'Capture packets';
+    if (this.refreshBtn) this.refreshBtn.hidden = true;
     this.ui.showDetail(null);
     if (this.ui.compact.matches) this.ui.toggleSidebar(false);
     this.panel.hidden = false;
@@ -115,14 +166,18 @@ export class Explorer {
     if (this.panel.hidden) return;
     this.panel.hidden = true;
     this.toggle.setAttribute('aria-expanded', 'false');
+    this.liveToggle?.setAttribute('aria-expanded', 'false');
     this.clearHighlight();
-    this.ui.setHistogram(computeBuckets(this.data.packets, this.data.meta));
+    if (!this.liveMode && this.data) {
+      this.ui.setHistogram(computeBuckets(this.data.packets, this.data.meta));
+    }
     this.results.replaceChildren();
     this.matches = [];
     this.selected = null;
   }
 
   filter() {
+    if (!this.data) return;
     const filter = { proto: this.proto.value, dir: this.dir.value, query: this.query.value, flow: this.flow };
     const base = filterPackets(this.data.packets, filter);
     this.matches = this.kind ? filterPackets(base, { kind: this.kind }) : base;
@@ -134,7 +189,9 @@ export class Explorer {
     byId('x-flow').hidden = !this.flow;
     byId('x-count').textContent = `${this.matches.length.toLocaleString()} pkts · ${fmtBytes(this.matches.reduce((n, p) => n + p.size, 0))}`;
     byId('x-save').disabled = !this.matches.length;
-    this.ui.setHistogram(computeBuckets(this.matches, this.data.meta));
+    if (!this.liveMode) {
+      this.ui.setHistogram(computeBuckets(this.matches, this.data.meta));
+    }
     this.selected = null;
     this.clearHighlight();
     this.render(0);
@@ -148,9 +205,9 @@ export class Explorer {
     byId('x-prev').disabled = page === 0;
     byId('x-next').disabled = end === this.matches.length;
     this.results.innerHTML = this.matches.slice(start, end).map((p, i) => {
-      const label = isReset(p) ? 'RST' : dnsError(p) ? (p.dns_rcode === 2 ? 'SERVFAIL' : 'NXDOMAIN') : p.flags;
+      const label = isReset(p) ? 'RST' : dnsError(p) ? (p.dns_rcode === 2 ? 'SERVFAIL' : 'NXDOMAIN') : (p.quic || p.flags);
       const route = `${endpoint(p.src, p.sport)} → ${endpoint(p.dst, p.dport)}`;
-      const name = p.dns_qname || p.sni;
+      const name = p.dns_qname || p.sni || p.http_info;
       return `<button class="packet" data-row="${start + i}" aria-expanded="${p === this.selected}">
         <span class="packet-line"><time>${fmtDur(p.ts - this.data.meta.start)}</time>
         <b style="color:${PROTO_CSS[p.proto] ?? '#fff'}">${p.dir === 'in' ? '↓' : '↑'} ${esc(p.proto)}</b>
@@ -172,7 +229,7 @@ export class Explorer {
   }
 
   save() {
-    const packets = this.matches.map(({ _sni, retrans, ...summary }) => summary);
+    const packets = this.matches.map(({ _sni, retrans, raw_hex, layer_offs, ...summary }) => summary);
     const blob = new Blob([JSON.stringify({ start: this.data.meta.start, packets })], { type: 'application/json' });
     const link = document.createElement('a');
     link.download = 'packet-highway-selection.json';

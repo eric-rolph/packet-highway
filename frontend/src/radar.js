@@ -59,8 +59,9 @@ export class TopologyRadar {
       g.stroke();
     }
 
-    // Build top remote hosts (skip local vantage IP when possible)
-    const talkers = (snap?.topTalkers ?? []).filter((t) => t.ip !== vantage && t.ip !== '192.168.1.42').slice(0, 8);
+    // Build top remote hosts from full allTalkers list (skip local vantage IP)
+    const sourceList = snap?.allTalkers ?? snap?.topTalkers ?? [];
+    const talkers = sourceList.filter((t) => t.ip !== vantage && t.ip !== '192.168.1.42').slice(0, 10);
     const maxB = talkers[0]?.bytes || 1;
     this.nodes = [];
 
@@ -69,11 +70,13 @@ export class TopologyRadar {
       const dist = rad * (0.78 + (1 - tk.bytes / maxB) * 0.34);
       const x = cx + Math.cos(ang) * dist;
       const y = cy + Math.sin(ang) * dist;
-      const r = 4.5 + (tk.bytes / maxB) * 5.5;
+      const r = 4.2 + (tk.bytes / maxB) * 5.2;
       const bad = badIps.has(tk.ip);
-      const color = bad ? toHex(FAIL_RED) : i % 2 === 0 ? '#66e5f6' : '#f0abfc';
+      const isInbound = (tk.bytesIn ?? 0) >= (tk.bytesOut ?? 0);
+      // True road color semantics: Cyan = inbound dominant, Pink = outbound dominant, Red = alert
+      const color = bad ? toHex(FAIL_RED) : isInbound ? '#66e5f6' : '#f0abfc';
       const label = sniMap?.get(tk.ip) || tk.ip;
-      this.nodes.push({ ip: tk.ip, label, x, y, r, color, bad });
+      this.nodes.push({ ip: tk.ip, label, x, y, r, color, bad, isInbound });
 
       // Curved arc line to center
       const mx = (cx + x) * 0.5 + (y - cy) * 0.14;
@@ -81,12 +84,17 @@ export class TopologyRadar {
       g.beginPath();
       g.moveTo(cx, cy);
       g.quadraticCurveTo(mx, my, x, y);
-      g.strokeStyle = activeHost === tk.ip ? '#ffffff' : bad ? 'rgba(239,68,68,0.6)' : 'rgba(102,229,246,0.38)';
-      g.lineWidth = activeHost === tk.ip ? 2 : 1.1;
+      g.strokeStyle = activeHost === tk.ip
+        ? '#ffffff'
+        : bad ? 'rgba(239,68,68,0.68)'
+        : isInbound ? 'rgba(102,229,246,0.45)' : 'rgba(240,171,252,0.45)';
+      g.lineWidth = activeHost === tk.ip ? 2 : 1.15;
       g.stroke();
 
-      // Traveling pulse dot along curve
-      const u = (this.phase + i * 0.23) % 1;
+      // Traveling pulse dot moves in TRUE dominant direction:
+      // Inbound (remote -> YOU): u goes 1 -> 0; Outbound (YOU -> remote): u goes 0 -> 1
+      const rawU = (this.phase + i * 0.23) % 1;
+      const u = isInbound ? (1 - rawU) : rawU;
       const inv = 1 - u;
       const px = inv * inv * cx + 2 * inv * u * mx + u * u * x;
       const py = inv * inv * cy + 2 * inv * u * my + u * u * y;

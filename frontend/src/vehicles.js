@@ -261,7 +261,7 @@ export class VehiclePool {
   }
 }
 
-/** Floating "×N" count labels for convoys — a small pool of canvas sprites. */
+/** Floating "×N" (or "×N SYN" / "×N RST") count labels for convoys. */
 export class LabelPool {
   constructor(scene, cap = 24) {
     this.entries = [];
@@ -269,33 +269,37 @@ export class LabelPool {
     this.free = [];
     for (let i = 0; i < cap; i++) {
       const canvas = document.createElement('canvas');
-      canvas.width = 128; canvas.height = 64;
+      canvas.width = 192; canvas.height = 64;
       const tex = new THREE.CanvasTexture(canvas);
       const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-      spr.scale.set(5.9, 2.95, 1);
+      spr.scale.set(8.8, 2.95, 1);
       spr.visible = false;
       scene.add(spr);
-      this.entries.push({ spr, canvas, tex, screen: new THREE.Vector3() });
+      this.entries.push({ spr, canvas, tex, screen: new THREE.Vector3(), wide: false });
       this.free.push(i);
     }
   }
 
-  acquire(text) {
+  acquire(text, borderHex = '#50dbef') {
     const idx = this.free.pop();
     if (idx === undefined) return -1;
     const { canvas, tex, spr } = this.entries[idx];
     const g = canvas.getContext('2d');
-    g.clearRect(0, 0, 128, 64);
-    g.font = 'bold 40px ui-monospace, monospace';
+    g.clearRect(0, 0, 192, 64);
+    const wide = text.length > 5;
+    this.entries[idx].wide = wide;
+    g.font = wide ? 'bold 32px ui-monospace, monospace' : 'bold 40px ui-monospace, monospace';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
+    const boxW = wide ? 182 : 122;
+    const boxX = (192 - boxW) / 2;
     g.fillStyle = '#061425';
-    g.fillRect(3, 4, 122, 55);
-    g.strokeStyle = '#50dbef';
+    g.fillRect(boxX, 4, boxW, 55);
+    g.strokeStyle = borderHex;
     g.lineWidth = 3;
-    g.strokeRect(3, 4, 122, 55);
+    g.strokeRect(boxX, 4, boxW, 55);
     g.fillStyle = '#e2e8f0';
-    g.fillText(text, 64, 32, 112);
+    g.fillText(text, 96, 32, boxW - 14);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
     spr.visible = true;
@@ -315,14 +319,15 @@ export class LabelPool {
       spr.visible = false;
       screen.copy(spr.position).applyMatrix4(camera.matrixWorldInverse);
       const pixels = focal / -screen.z;
-      if (pixels * 5.9 < 18) continue;
+      const baseW = entry.wide ? 8.8 : 5.9;
+      if (pixels * baseW < 18) continue;
       screen.applyMatrix4(camera.projectionMatrix);
       if (Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1 || Math.abs(screen.z) > 1) continue;
       screen.x *= height * camera.aspect / 2;
       screen.y *= height / 2;
-      entry.width = THREE.MathUtils.clamp(5.9 * pixels, 32, 68);
+      entry.width = THREE.MathUtils.clamp(baseW * pixels, 32, entry.wide ? 96 : 68);
       const scale = entry.width / pixels;
-      spr.scale.set(scale, scale / 2, 1);
+      spr.scale.set(scale * (entry.wide ? 1 : 1.5), scale * (entry.wide ? 1 / 3 : 0.5), 1);
       items.push(entry);
     }
     items.sort((a, b) => a.screen.z - b.screen.z);
@@ -353,28 +358,34 @@ export class LabelPool {
 }
 
 /**
- * Roadside breakdowns for failed TCP handshakes / DNS lookups: amber =
- * unanswered, red = refused/NXDOMAIN. Clickable like vehicles — exposes the
- * same {userData.pool, active} shape the Picker expects.
+ * Roadside breakdowns for failed TCP handshakes (sedan) and DNS lookups
+ * (motorcycle): amber = unanswered, red = refused/NXDOMAIN. Clickable like
+ * vehicles — both meshes expose the same {userData.pool, active} Picker shape.
  */
 export class FlarePool {
   constructor(scene, cap = 64) {
     this.type = 'flare';
     this.cap = cap;
-    const geo = buildVehicle('sedan');
-    this.mat = vehicleMaterial();
+    this.mat = vehicleMaterial('sedan');
     this.mat.transparent = true;
-    this.mesh = new THREE.InstancedMesh(geo, this.mat, cap);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.frustumCulled = false;
-    this.mesh.userData.pool = this;
-    this.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), HALF_LEN + 120);
-    for (let i = 0; i < cap; i++) {
-      this.mesh.setMatrixAt(i, parkMatrix());
-      this.mesh.setColorAt(i, _color.set(0xffffff));
+    this.mesh = new THREE.InstancedMesh(buildVehicle('sedan'), this.mat, cap);
+    this.dnsMat = vehicleMaterial('motorcycle');
+    this.dnsMat.transparent = true;
+    this.dnsMesh = new THREE.InstancedMesh(buildVehicle('motorcycle'), this.dnsMat, cap);
+
+    for (const m of [this.mesh, this.dnsMesh]) {
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.frustumCulled = false;
+      m.userData.pool = this;
+      m.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 2, 0), HALF_LEN + 120);
+      for (let i = 0; i < cap; i++) {
+        m.setMatrixAt(i, parkMatrix());
+        m.setColorAt(i, _color.set(0xffffff));
+      }
+      scene.add(m);
+      m.count = 0;
     }
-    scene.add(this.mesh);
-    this.mesh.count = 0;
+
     this.free = [];
     for (let i = cap - 1; i >= 0; i--) this.free.push(i);
     this.active = new Map();
@@ -382,9 +393,20 @@ export class FlarePool {
     this.ttl = 9; // seconds a flare stays on the shoulder
   }
 
-  /** Repeated failures against the same target GROW one flare (a dead
-   *  service = one tall stack; a port scan = a strip of stacks) instead of
-   *  sprinkling indistinguishable blinks at random positions. */
+  _meshFor(rec) {
+    return rec.meta?.dns ? this.dnsMesh : this.mesh;
+  }
+
+  _otherMeshFor(rec) {
+    return rec.meta?.dns ? this.mesh : this.dnsMesh;
+  }
+
+  setInstanceColor(rec, colorInt) {
+    const m = this._meshFor(rec);
+    m.setColorAt(rec.idx, _color.set(colorInt));
+    m.instanceColor.needsUpdate = true;
+  }
+
   spawn({ x, z, color, meta, key, at }) {
     if (key) {
       const existing = this.byKey.get(key);
@@ -396,8 +418,7 @@ export class FlarePool {
         existing.refresh = at == null;
         if (at != null) existing.born = at;
         existing.boost = Math.min(1 + Math.log2(m.attempts) * 0.35, 2.4);
-        this.mesh.setColorAt(existing.idx, _color.set(color));
-        this.mesh.instanceColor.needsUpdate = true;
+        this.setInstanceColor(existing, color);
         return;
       }
     }
@@ -410,19 +431,22 @@ export class FlarePool {
     meta.attempts = meta.attempts ?? 1;
     const rec = { idx, x, z, yBase: 0, born: at ?? -1, replay: at != null, boost: 1, refresh: false, key, meta };
     this.active.set(idx, rec);
-    this.mesh.count = Math.max(this.mesh.count, idx + 1);
+    const targetMesh = this._meshFor(rec);
+    targetMesh.count = Math.max(targetMesh.count, idx + 1);
     if (key) this.byKey.set(key, rec);
-    this.mesh.setColorAt(idx, _color.set(color));
-    this.mesh.instanceColor.needsUpdate = true;
+    this.setInstanceColor(rec, color);
+    this._otherMeshFor(rec).setMatrixAt(idx, parkMatrix());
   }
 
   release(idx) {
     const rec = this.active.get(idx);
     if (!rec) return;
     this.active.delete(idx);
-    while (this.mesh.count && !this.active.has(this.mesh.count - 1)) this.mesh.count--;
+    while (this.mesh.count && !(this.active.has(this.mesh.count - 1) && !this.active.get(this.mesh.count - 1).meta?.dns)) this.mesh.count--;
+    while (this.dnsMesh.count && !(this.active.has(this.dnsMesh.count - 1) && this.active.get(this.dnsMesh.count - 1).meta?.dns)) this.dnsMesh.count--;
     if (rec.key && this.byKey.get(rec.key) === rec) this.byKey.delete(rec.key);
     this.mesh.setMatrixAt(idx, parkMatrix());
+    this.dnsMesh.setMatrixAt(idx, parkMatrix());
     this.free.push(idx);
   }
 
@@ -435,20 +459,26 @@ export class FlarePool {
       const fade = age > this.ttl - 2 ? (this.ttl - age) / 2 : 1;
       const ramp = rec.replay ? 1 : Math.min(age / 0.3, 1);
       const s = ramp * (2 - ramp) * fade * rec.boost;
-      // Pose the wreck via the instance to keep its local panel coordinates intact.
-      _dummy.position.set(rec.x, .18*s, rec.z);
-      _dummy.rotation.set(0, .55, .15);
-      _dummy.scale.setScalar(1.4*s);
+      const isDns = !!rec.meta?.dns;
+      // DNS breakdowns tilt as downed motorcycles; TCP breakdowns tilt as sedans
+      _dummy.position.set(rec.x, (isDns ? 0.24 : 0.18) * s, rec.z);
+      _dummy.rotation.set(0, isDns ? 0.72 : 0.55, isDns ? 0.42 : 0.15);
+      _dummy.scale.setScalar((isDns ? 1.55 : 1.4) * s);
       _dummy.updateMatrix();
-      this.mesh.setMatrixAt(rec.idx, _dummy.matrix);
+      this._meshFor(rec).setMatrixAt(rec.idx, _dummy.matrix);
+      this._otherMeshFor(rec).setMatrixAt(rec.idx, parkMatrix());
     }
     for (const idx of done) this.release(idx);
     this.mesh.instanceMatrix.needsUpdate = true;
-    this.mat.opacity = 0.45 + 0.55 * Math.abs(Math.sin(t * 5)); // hazard blink
+    this.dnsMesh.instanceMatrix.needsUpdate = true;
+    const blink = 0.45 + 0.55 * Math.abs(Math.sin(t * 5));
+    this.mat.opacity = blink;
+    this.dnsMat.opacity = blink;
   }
 
   clear() {
     for (const idx of [...this.active.keys()]) this.release(idx);
     this.mesh.instanceMatrix.needsUpdate = true;
+    this.dnsMesh.instanceMatrix.needsUpdate = true;
   }
 }

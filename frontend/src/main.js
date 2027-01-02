@@ -51,7 +51,10 @@ let radarOpen = false;
 let atmoIdx = 0;
 let lastSnap = null;
 const sniByIp = new Map();
+const dnsNamesByIp = new Map();
 const badIps = new Set();
+const liveRing = [];
+const LIVE_RING_CAP = 1500;
 const statusRing = []; // counter snapshots for windowed status verdicts
 
 function applyHighlight(sel, toastMsg) {
@@ -60,14 +63,36 @@ function applyHighlight(sel, toastMsg) {
   if (toastMsg) ui.toast(toastMsg, 'info');
 }
 
+function noteFailureRemoteIp(ev) {
+  const ref = ev?.syn;
+  if (!ref) return;
+  const remoteIp = ref.dir === 'in' ? ref.src : ref.dst;
+  if (remoteIp && remoteIp !== '192.168.1.42') badIps.add(remoteIp);
+}
+
 function trackPacket(p) {
   stats.add(p);
-  if (p.sni && p.dst) sniByIp.set(p.dst, p.sni);
-  if (p.sni && p.src) sniByIp.set(p.src, p.sni);
+  if (mode === 'live') {
+    liveRing.push(p);
+    if (liveRing.length > LIVE_RING_CAP) liveRing.shift();
+  }
+  // Map SNI strictly to the remote server IP (never to LOCALHOST)
+  if (p.sni) {
+    const serverIp = p.dir === 'out' ? p.dst : p.src;
+    if (serverIp && serverIp !== '192.168.1.42') sniByIp.set(serverIp, p.sni);
+  }
+  // Learn real IP -> hostname mappings from resolved DNS answer RRs
+  if (p.proto === 'DNS' && p.dns_qr === 1 && p.dns_rcode === 0 && p.dns_qname && Array.isArray(p.dns_answers)) {
+    for (const ans of p.dns_answers) {
+      if (ans && (ans.includes('.') || ans.includes(':'))) {
+        dnsNamesByIp.set(ans, p.dns_qname);
+      }
+    }
+  }
   const ev = flows.add(p); // also sets p.retrans before the vehicle spawns
   if (ev) {
     traffic.spawnFlare(ev);
-    if (ev.syn?.dst) badIps.add(ev.syn.dst);
+    noteFailureRemoteIp(ev);
   }
   if (p.retrans) {
     audio.playFailure('retrans');
@@ -76,7 +101,7 @@ function trackPacket(p) {
   if (dnsEv) {
     traffic.spawnDnsFlare(dnsEv);
     const badHost = dnsEv.resp?.src ?? dnsEv.query?.dst;
-    if (badHost) badIps.add(badHost);
+    if (badHost && badHost !== '192.168.1.42') badIps.add(badHost);
   }
 }
 
@@ -121,7 +146,9 @@ function resetWorld() {
   flows.reset();
   dns.reset();
   sniByIp.clear();
+  dnsNamesByIp.clear();
   badIps.clear();
+  liveRing.length = 0;
   liveDropped = 0;
   statusRing.length = 0; // counters restarted — stale baselines would go negative
   frozen = false;
@@ -367,7 +394,21 @@ const radar = new TopologyRadar(document.getElementById('radar-canvas'), {
 function renderRadar(snap) {
   const vantage = mode === 'pcap' && playback.meta?.vantage ? playback.meta.vantage : '192.168.1.42';
   const activeHost = traffic.highlight?.type === 'host' ? traffic.highlight.key : null;
-  radar.render(snap, { vantage, sniMap: sniByIp, badIps, activeHost });
+  const hostLabels = new Map([...dnsNamesByIp, ...sniByIp]);
+  radar.render(snap, { vantage, sniMap: hostLabels, badIps, activeHost });
+}
+
+function flowTraceFor(meta) {
+  if (!meta || meta.aggregate || meta.flowEvent) return null;
+  const fk = flowKeyOf(meta);
+  if (!fk) return null;
+  const source = mode === 'pcap' && playback.loaded ? playback.packets : liveRing;
+  const out = [];
+  for (let i = source.length - 1; i >= 0 && out.length < 12; i--) {
+    const p = source[i];
+    if (flowKeyOf(p) === fk) out.push(p);
+  }
+  return out.reverse();
 }
 
 const picker = new Picker(
@@ -379,7 +420,7 @@ const picker = new Picker(
       meta._sni = flows.sniFor(flowKeyOf(meta));
     }
     if (meta) explorer.close();
-    ui.showDetail(meta);
+    ui.showDetail(meta, flowTraceFor(meta));
     const flowPkt = meta?.flowEvent ? meta.syn : meta;
     const key = flowPkt && !flowPkt.aggregate ? flowKeyOf(flowPkt) : null;
     applyHighlight(key ? { type: 'flow', key } : null);
@@ -388,13 +429,28 @@ const picker = new Picker(
 );
 scene.add(picker.ring);
 
-const explorer = new Explorer(ui, (p) => {
+const explorer = new Explorer(ui, (p, isLive) => {
+  if (isLive) {
+    const key = flowKeyOf(p);
+    if (key) applyHighlight({ type: 'flow', key });
+    return;
+  }
   playback.playing = false;
   playback.seek(p.ts);
   restorePosition();
   const key = flowKeyOf(p);
   if (key) applyHighlight({ type: 'flow', key });
-}, () => applyHighlight(null));
+}, () => applyHighlight(null), {
+  getLiveSnapshot() {
+    if (!liveRing.length) return null;
+    const start = liveRing[0].ts;
+    const end = liveRing[liveRing.length - 1].ts;
+    return {
+      meta: { filename: 'live-buffer', count: liveRing.length, start, end, duration: Math.max(end - start, 0.001) },
+      packets: [...liveRing],
+    };
+  },
+});
 
 function restorePosition() {
   resetWorld();
@@ -505,11 +561,12 @@ function step(now, render) {
     if (mode === 'live') {
       for (const ev of flows.tick(statsNow)) {
         traffic.spawnFlare(ev);
-        if (ev.syn?.dst) badIps.add(ev.syn.dst);
+        noteFailureRemoteIp(ev);
       }
       for (const ev of dns.tick(statsNow)) {
         traffic.spawnDnsFlare(ev);
-        if (ev.query?.dst) badIps.add(ev.query.dst);
+        const badHost = ev.query?.dst;
+        if (badHost && badHost !== '192.168.1.42') badIps.add(badHost);
       }
     }
     const snap = stats.snapshot(statsNow);

@@ -93,7 +93,7 @@ export class TrafficController {
     for (const pool of Object.values(this.pools)) pool.prepareView(camera, this.frustum);
   }
 
-  get meshes() { return [...Object.values(this.pools).map((p) => p.mesh), this.flares.mesh]; }
+  get meshes() { return [...Object.values(this.pools).map((p) => p.mesh), this.flares.mesh, this.flares.dnsMesh]; }
   get recycled() { return Object.values(this.pools).reduce((n, p) => n + p.recycled, 0); }
   activeCount() { return Object.values(this.pools).reduce((n, p) => n + p.active.size, 0); }
 
@@ -135,6 +135,7 @@ export class TrafficController {
     const agg = {
       aggregate: true, lane, dir: pkt.dir, count: 0, bytes: 0,
       tsFirst: pkt.ts, tsLast: pkt.ts, protos: {}, samples: [],
+      synCount: 0, rstCount: 0, retransCount: 0, dnsErrCount: 0, finCount: 0,
     };
     this.addToAgg(agg, pkt);
     return agg;
@@ -145,7 +146,31 @@ export class TrafficController {
     agg.bytes += pkt.size;
     agg.tsLast = pkt.ts;
     agg.protos[pkt.proto] = (agg.protos[pkt.proto] ?? 0) + 1;
+    if (pkt.retrans) agg.retransCount++;
+    if (pkt.flags) {
+      if (pkt.flags.includes('R')) agg.rstCount++;
+      else if (pkt.flags.includes('S') && !pkt.flags.includes('A')) agg.synCount++;
+      else if (pkt.flags.includes('F')) agg.finCount++;
+    }
+    if (pkt.dns_qr === 1 && (pkt.dns_rcode === 2 || pkt.dns_rcode === 3)) agg.dnsErrCount++;
     if (agg.samples.length < MAX_CONVOY_SAMPLES) agg.samples.push(pkt);
+  }
+
+  convoyAppearance(agg) {
+    const failCount = (agg.rstCount ?? 0) + (agg.retransCount ?? 0) + (agg.dnsErrCount ?? 0);
+    if (failCount > 0 && failCount >= agg.count * 0.35) {
+      const suffix = agg.rstCount >= agg.retransCount && agg.rstCount >= agg.dnsErrCount ? 'RST'
+        : agg.dnsErrCount >= agg.retransCount ? 'DNS!' : 'RTX';
+      return { color: FAIL_RED, suffix };
+    }
+    if ((agg.synCount ?? 0) >= agg.count * 0.5) {
+      return { color: FLAG_COLORS.S, suffix: 'SYN' };
+    }
+    let dominant = 'OTHER', max = 0;
+    for (const [proto, n] of Object.entries(agg.protos)) {
+      if (n > max) { max = n; dominant = proto; }
+    }
+    return { color: PROTO_COLORS[dominant] ?? PROTO_COLORS.OTHER, suffix: '' };
   }
 
   /** Pending bursts flush as soon as their lane has entry room again. */
@@ -245,20 +270,18 @@ export class TrafficController {
   }
 
   spawnConvoy(agg) {
-    let dominant = 'OTHER', max = 0;
-    for (const [proto, n] of Object.entries(agg.protos)) {
-      if (n > max) { max = n; dominant = proto; }
-    }
+    const { color, suffix } = this.convoyAppearance(agg);
     // log scale: engineers think in orders of magnitude, and a linear cap
     // would make a 30-packet burst look like a 3000-packet flood
     const scaleL = Math.min(0.8 + Math.log10(1 + agg.count) * 0.85, 3.2);
     const rec = this.place('convoy', agg.lane, agg.dir, {
-      color: PROTO_COLORS[dominant] ?? PROTO_COLORS.OTHER, scaleL, meta: agg,
+      color, scaleL, meta: agg,
     });
     if (rec) {
       this.aggregatedPkts += agg.count;
-      if (agg.count >= 5) {
-        const li = this.labels.acquire('×' + agg.count);
+      if (agg.count >= 5 || suffix) {
+        const borderHex = suffix ? '#' + color.toString(16).padStart(6, '0') : '#50dbef';
+        const li = this.labels.acquire('×' + agg.count + (suffix ? ' ' + suffix : ''), borderHex);
         if (li >= 0) this.labeled.set(li, rec);
       }
     }
@@ -322,11 +345,7 @@ export class TrafficController {
         const m = rec.meta;
         if (!m) continue;
         if (m.aggregate) {
-          let dominant = 'OTHER', max = 0;
-          for (const [proto, n] of Object.entries(m.protos)) {
-            if (n > max) { max = n; dominant = proto; }
-          }
-          rec.baseColor = PROTO_COLORS[dominant] ?? PROTO_COLORS.OTHER;
+          rec.baseColor = this.convoyAppearance(m).color;
         } else {
           rec.baseColor = this._colorForPacket(type, m);
         }
@@ -338,9 +357,8 @@ export class TrafficController {
       const color = kind === 'refused' || kind === 'nxdomain' ? FAIL_RED
         : kind === 'servfail' ? (FAIL_RED === 0xef4444 ? 0xf43f5e : FAIL_RED)
         : 0xfbbf24;
-      this.flares.mesh.setColorAt(rec.idx, new THREE.Color(color));
+      this.flares.setInstanceColor(rec, color);
     }
-    if (this.flares.mesh.instanceColor) this.flares.mesh.instanceColor.needsUpdate = true;
     for (const g of this.glow) {
       const laneKey = g.key.split('|')[0];
       g.mat.color.setHex(LANE_REPR[laneKey] ?? PROTO_COLORS.OTHER);

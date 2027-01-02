@@ -273,8 +273,12 @@ export class HighwayEffects {
         accent = m.flowEvent === 'refused' ? '#f87171' : '#fbbf24';
       }
     } else if (m.aggregate) {
-      text = `CONVOY ×${m.count} · ${m.lane}`;
-      accent = '#66e5f6';
+      const failCount = (m.rstCount ?? 0) + (m.retransCount ?? 0) + (m.dnsErrCount ?? 0);
+      const tag = failCount > 0 && failCount >= m.count * 0.35
+        ? (m.rstCount >= m.retransCount && m.rstCount >= m.dnsErrCount ? ' RST' : m.dnsErrCount >= m.retransCount ? ' DNS!' : ' RTX')
+        : (m.synCount ?? 0) >= m.count * 0.5 ? ' SYN' : '';
+      text = `CONVOY ×${m.count}${tag} · ${m.lane}`;
+      accent = tag.includes('SYN') ? '#fbbf24' : tag ? '#f87171' : '#66e5f6';
     } else {
       const name = m.dns_qname || m.sni || m._sni;
       text = name ? `${m.proto} · ${name}` : `${m.proto} · ${m.dst}${m.dport != null ? ':' + m.dport : ''}`;
@@ -317,80 +321,91 @@ export class HighwayEffects {
     const showAmbient = !!arcsEnabled;
     if (!hl && !showAmbient) return;
 
-    let used = 0;
-    const matching = [];
+    // Group active vehicles strictly by true causal identity:
+    //   1. TCP/UDP 4-tuple conversation (`flowKeyOf`)
+    //   2. DNS transaction ID (`dns:${dns_id}`)
+    const byFlow = new Map();
+    const byDns = new Map();
+    const recordMatch = (rec, pkt) => {
+      if (!pkt || pkt.aggregate) return;
+      const fk = flowKeyOf(pkt);
+      if (fk) {
+        let arr = byFlow.get(fk);
+        if (!arr) byFlow.set(fk, arr = []);
+        arr.push(rec);
+      }
+      if (pkt.proto === 'DNS' && pkt.dns_id != null) {
+        const dk = `dns:${pkt.dns_id}`;
+        let arr = byDns.get(dk);
+        if (!arr) byDns.set(dk, arr = []);
+        arr.push(rec);
+      }
+    };
+    const matchesHighlight = (pkt) => {
+      if (!hl) return true;
+      if (!pkt) return false;
+      if (hl.type === 'flow') return flowKeyOf(pkt) === hl.key;
+      if (hl.type === 'host') return pkt.src === hl.key || pkt.dst === hl.key;
+      if (hl.type === 'proto') return pkt.proto === hl.key;
+      if (hl.type === 'dir') return pkt.dir === hl.key;
+      return false;
+    };
 
-    if (hl) {
-      for (const pool of Object.values(traffic.pools)) {
-        for (const rec of pool.active.values()) {
-          if (rec.gone || !rec.meta) continue;
-          const m = rec.meta;
-          let match = false;
-          if (m.aggregate) {
-            match = m.samples.some((s) =>
-              hl.type === 'flow' ? flowKeyOf(s) === hl.key
-              : hl.type === 'host' ? (s.src === hl.key || s.dst === hl.key)
-              : hl.type === 'proto' ? s.proto === hl.key
-              : hl.type === 'dir' ? s.dir === hl.key
-              : false);
-          } else if (hl.type === 'flow') {
-            match = flowKeyOf(m) === hl.key;
-          } else if (hl.type === 'host') {
-            match = m.src === hl.key || m.dst === hl.key;
-          } else if (hl.type === 'proto') {
-            match = m.proto === hl.key;
-          } else if (hl.type === 'dir') {
-            match = m.dir === hl.key;
+    for (const pool of Object.values(traffic.pools)) {
+      for (const rec of pool.active.values()) {
+        if (rec.gone || !rec.meta) continue;
+        const m = rec.meta;
+        if (m.aggregate) {
+          for (const s of m.samples) {
+            if (matchesHighlight(s)) recordMatch(rec, s);
           }
-          if (match) matching.push(rec);
+        } else if (matchesHighlight(m)) {
+          recordMatch(rec, m);
         }
-      }
-      // Link matching conversation/host packets sequentially with graceful parabolic arcs
-      if (matching.length >= 2) {
-        matching.sort((a, b) => a.z - b.z);
-        for (let i = 0; i < matching.length - 1 && used < ARC_POOL; i++) {
-          const a = matching[i], b = matching[i + 1];
-          const span = Math.hypot(b.x - a.x, b.z - a.z);
-          if (span < 4 || span > 360) continue;
-          const lift = Math.min(8 + span * 0.14, 34);
-          this._writeArc(this.arcs[used++], a.x, (a.yBase || 0) + 1.8, a.z, b.x, (b.yBase || 0) + 1.8, b.z, lift, a.baseColor || 0x38bdf8, 0.85, t);
-        }
-      }
-      // Connect spotlighted vehicles toward their destination portal
-      for (let i = 0; i < matching.length && used < ARC_POOL; i++) {
-        const r = matching[i];
-        const gz = r.dirSign > 0 ? HALF_LEN + 6 : -HALF_LEN - 6;
-        const dist = Math.abs(gz - r.z);
-        if (dist < 18) continue;
-        this._writeArc(this.arcs[used++], r.x, (r.yBase || 0) + 1.8, r.z, r.dirSign > 0 ? 18 : -18, 12, gz, 14 + dist * 0.08, r.dirSign > 0 ? 0x66e5f6 : 0xf495de, 0.45, t);
-      }
-    } else if (showAmbient) {
-      // Connect live active breakdown flares back to the median & highlight active convoys
-      for (const pool of Object.values(traffic.pools)) {
-        if (used >= ARC_POOL - 4) break;
-        for (const rec of pool.active.values()) {
-          if (used >= ARC_POOL - 4) break;
-          if (rec.gone || !rec.meta || (pool.type !== 'convoy' && pool.type !== 'police' && pool.type !== 'signal')) continue;
-          const gz = rec.dirSign > 0 ? HALF_LEN + 6 : -HALF_LEN - 6;
-          const dist = Math.abs(gz - rec.z);
-          if (dist < 24 || dist > 280) continue;
-          const color = rec.dirSign > 0 ? 0x38bdf8 : 0xf0abfc;
-          this._writeArc(this.arcs[used++], rec.x, (rec.yBase || 0) + 2.2, rec.z, rec.x * 0.45, 11, gz, 16 + dist * 0.09, color, 0.5, t);
-        }
-      }
-      // Link active shoulder breakdowns to the center lane
-      for (const fl of traffic.flares.active.values()) {
-        if (used >= ARC_POOL) break;
-        this._writeArc(this.arcs[used++], fl.x, 1.8, fl.z, 0, 14, fl.z, 18, fl.meta?.flowEvent === 'refused' ? FAIL_RED : 0xfbbf24, 0.72, t);
       }
     }
 
-    // Selected single vehicle always gets a sleek subtle beacon arc if arcs are on
-    const selRec = picker?.selected?.rec;
-    if (selRec && !selRec.gone && !hl && used < ARC_POOL) {
-      const gz = selRec.dirSign > 0 ? HALF_LEN + 6 : -HALF_LEN - 6;
-      if (selRec.dirSign) {
-        this._writeArc(this.arcs[used++], selRec.x, (selRec.yBase || 0) + 2, selRec.z, selRec.x * 0.5, 12, gz, 20, 0x66e5f6, 0.75, t);
+    let used = 0;
+    const drawGroups = (groups, defaultColor, opacity) => {
+      // Prioritize cross-median request<->response pairs first
+      const pairs = [];
+      for (const recs of groups.values()) {
+        if (recs.length < 2) continue;
+        const uniq = [...new Set(recs)].sort((a, b) => a.z - b.z);
+        if (uniq.length < 2) continue;
+        const cross = uniq.some((r) => r.dirSign > 0) && uniq.some((r) => r.dirSign < 0);
+        pairs.push({ uniq, cross });
+      }
+      pairs.sort((a, b) => (b.cross ? 1 : 0) - (a.cross ? 1 : 0));
+      for (const { uniq, cross } of pairs) {
+        for (let i = 0; i < uniq.length - 1 && used < ARC_POOL; i++) {
+          const a = uniq[i], b = uniq[i + 1];
+          const span = Math.hypot(b.x - a.x, b.z - a.z);
+          if (span < 3 || span > 420) continue;
+          const lift = Math.min((cross ? 14 : 7) + span * 0.12, 38);
+          const col = a.baseColor || defaultColor;
+          this._writeArc(this.arcs[used++], a.x, (a.yBase || 0) + 1.8, a.z, b.x, (b.yBase || 0) + 1.8, b.z, lift, col, opacity, t);
+        }
+      }
+    };
+
+    // 1. Causal DNS transaction arcs (outbound query <-> inbound reply)
+    drawGroups(byDns, 0xfacc15, hl ? 0.92 : 0.8);
+    // 2. Causal TCP/UDP conversation arcs (exact same 4-tuple only!)
+    drawGroups(byFlow, 0x38bdf8, hl ? 0.88 : 0.65);
+
+    // 3. Shoulder breakdowns link strictly back to their true origin lane X
+    if (showAmbient || hl?.type === 'flow' || hl?.type === 'host') {
+      for (const fl of traffic.flares.active.values()) {
+        if (used >= ARC_POOL) break;
+        const ref = fl.meta?.syn ?? fl.meta?.query ?? fl.meta?.resp;
+        if (hl && ref && !matchesHighlight(ref)) continue;
+        const laneName = fl.meta?.dns ? 'DNS' : 'WEB';
+        const dirKey = fl.x >= 0 ? 'in' : 'out';
+        const originX = traffic.laneX?.[laneName]?.[dirKey] ?? (fl.x >= 0 ? 18 : -18);
+        const col = fl.meta?.flowEvent === 'refused' || fl.meta?.flowEvent === 'nxdomain' || fl.meta?.flowEvent === 'servfail'
+          ? FAIL_RED : 0xfbbf24;
+        this._writeArc(this.arcs[used++], fl.x, 1.8, fl.z, originX, 1.4, fl.z, 12, col, 0.72, t);
       }
     }
   }
